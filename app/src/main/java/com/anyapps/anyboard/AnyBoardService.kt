@@ -45,7 +45,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var swipeBest: String? = null
     private var suggestOk = true
     private val clips = ArrayList<String>()
-    private var showClip = false
+    private var viewMode = 0 // 0 keys, 1 clipboard, 2 tray, 3 text editing, 4 resize
+    private var selMode = false
+    private val rh = android.os.Handler(android.os.Looper.getMainLooper())
     private var menu: PopupWindow? = null
 
     private val dm get() = resources.displayMetrics
@@ -76,7 +78,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         super.onStartInputView(info, restarting)
         buf.setLength(0)
         swipeBest = null
-        showClip = false
+        viewMode = 0
+        selMode = false
         shift = 0
         loadClips()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
@@ -295,8 +298,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val bd = body ?: return
         val k = kv ?: return
         bd.removeAllViews()
-        if (showClip) bd.addView(clipView(), FrameLayout.LayoutParams(-1, -1))
-        else bd.addView(k, FrameLayout.LayoutParams(-1, -1))
+        val v: View = when (viewMode) {
+            1 -> clipView()
+            2 -> trayView()
+            3 -> editView()
+            4 -> resizeView()
+            else -> k
+        }
+        bd.addView(v, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun applyLayout() {
@@ -309,33 +318,33 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun refreshBar() {
         val b = bar ?: return
         b.removeAllViews()
-        fun cell(t: String, a: () -> Unit) {
+        fun cell(t: String, w: Float, a: () -> Unit) {
             val tv = TextView(this)
             tv.text = t
             tv.setTextColor(pal.text)
-            tv.textSize = 15f
+            tv.textSize = if (w == 0f) 20f else 15f
             tv.gravity = Gravity.CENTER
             tv.setSingleLine()
             tv.setOnClickListener { a() }
-            b.addView(tv, LinearLayout.LayoutParams(0, -1, 1f))
+            b.addView(tv, LinearLayout.LayoutParams(if (w == 0f) dp(46) else 0, -1, w))
         }
+        cell("≡", 0f) { viewMode = if (viewMode == 2) 0 else 2; renderBody() }
         if (prefs.suggest && sugg.isNotEmpty()) {
-            sugg.take(3).forEach { s -> cell(s) { pick(s) } }
+            sugg.take(3).forEach { s -> cell(s, 1f) { pick(s) } }
         } else {
-            cell("Clip") { toggleClip() }
-            cell("Voice") { startVoice() }
-            cell("Float") { toggleFloat() }
-            cell("1-hand") { cycleOne() }
-            cell("Set") { openSettings() }
+            cell("Edit", 1f) { viewMode = 3; renderBody() }
+            cell("Float", 1f) { toggleFloat() }
+            cell("Clip", 1f) { toggleClip() }
+            cell("Voice", 1f) { startVoice() }
         }
     }
 
     // ---------------------------------------------------------------- toolbar actions
-    private fun toggleClip() { showClip = !showClip; renderBody() }
+    private fun toggleClip() { viewMode = if (viewMode == 1) 0 else 1; renderBody() }
 
     private fun toggleFloat() {
         prefs.put("float", !prefs.floating)
-        showClip = false
+        viewMode = 0
         setInputView(build())
     }
 
@@ -399,6 +408,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         item(mark(1) + "বাংলা · বিজয় (Bijoy)") { setMode(1) }
         item(mark(2) + "বাংলা · অভ্র (Avro)") { setMode(2) }
         item((if (prefs.floating) "✓ " else "    ") + "Floating keyboard") { toggleFloat() }
+        item("    Clipboard") { viewMode = 1; renderBody() }
         item("    One-handed: " + listOf("off", "left", "right")[prefs.oneHand]) { cycleOne() }
         item("    Settings") { openSettings() }
         val w = dp(260)
@@ -411,6 +421,177 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         p.setBackgroundDrawable(ColorDrawable(pal.pop))
         p.showAtLocation(k, Gravity.NO_GRAVITY, (dm.widthPixels - w) / 2, maxOf(0, loc[1] - h + dp(10)))
         menu = p
+    }
+
+    // ---------------------------------------------------------------- panels
+    private fun sendKey(code: Int, meta: Int = 0) {
+        val ic = currentInputConnection ?: return
+        val t = SystemClock.uptimeMillis()
+        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, meta))
+        ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0, meta))
+    }
+
+    override fun onHold(action: Int) {
+        swipeBest = null
+        flushAvro()
+        val ic = currentInputConnection ?: return
+        when (action) {
+            1 -> sendKey(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON)
+            2 -> ic.performContextMenuAction(android.R.id.copy)
+            3 -> ic.performContextMenuAction(android.R.id.paste)
+        }
+        refreshSugg()
+    }
+
+    private fun header(title: String): LinearLayout {
+        val h = LinearLayout(this)
+        h.orientation = LinearLayout.HORIZONTAL
+        h.gravity = Gravity.CENTER_VERTICAL
+        val back = TextView(this)
+        back.text = "◀"
+        back.textSize = 18f
+        back.setTextColor(pal.text)
+        back.gravity = Gravity.CENTER
+        back.setOnClickListener { viewMode = 0; renderBody() }
+        h.addView(back, LinearLayout.LayoutParams(dp(52), -1))
+        val t = TextView(this)
+        t.text = title
+        t.textSize = 16f
+        t.setTextColor(pal.text)
+        h.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
+        return h
+    }
+
+    private fun tile(txt: String, sub: String? = null, bg: Int = pal.key, on: (() -> Unit)? = null): TextView {
+        val v = TextView(this)
+        v.text = if (sub != null) "$txt\n$sub" else txt
+        v.setTextColor(pal.text)
+        v.textSize = 15f
+        v.gravity = Gravity.CENTER
+        v.setBackgroundColor(bg)
+        if (on != null) v.setOnClickListener { on() }
+        return v
+    }
+
+    private fun hlp(w: Float): LinearLayout.LayoutParams {
+        val l = LinearLayout.LayoutParams(0, -1, w)
+        l.setMargins(dp(3), dp(3), dp(3), dp(3))
+        return l
+    }
+
+    private fun vlp(): LinearLayout.LayoutParams {
+        val l = LinearLayout.LayoutParams(-1, 0, 1f)
+        l.setMargins(dp(3), dp(3), dp(3), dp(3))
+        return l
+    }
+
+    // button that fires on press and repeats while held
+    private fun rep(v: View, a: () -> Unit) {
+        val r = object : Runnable {
+            override fun run() { a(); rh.postDelayed(this, 60) }
+        }
+        v.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { a(); rh.postDelayed(r, 350) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rh.removeCallbacks(r)
+            }
+            true
+        }
+    }
+
+    private fun trayView(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setBackgroundColor(pal.bg)
+        col.addView(header("More"), LinearLayout.LayoutParams(-1, dp(40)))
+        fun row(vararg ts: TextView) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            ts.forEach { r.addView(it, hlp(1f)) }
+            col.addView(r, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        row(
+            tile("Theme", if (prefs.amoled) "AMOLED black" else "System") { prefs.put("amoled", !prefs.amoled); setInputView(build()) },
+            tile("One-handed", listOf("off", "left", "right")[prefs.oneHand]) { cycleOne() }
+        )
+        row(
+            tile("Resize", "keyboard height") { viewMode = 4; renderBody() },
+            tile("Settings") { openSettings() }
+        )
+        return col
+    }
+
+    private fun resizeView(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setBackgroundColor(pal.bg)
+        col.addView(header("Resize"), LinearLayout.LayoutParams(-1, dp(40)))
+        fun step(d: Int) {
+            prefs.put("height", (prefs.height + d).coerceIn(70, 130))
+            val bd = body ?: return
+            val l = bd.layoutParams
+            l.height = bodyHeight(if (prefs.floating) floatW() else null)
+            bd.layoutParams = l
+        }
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.addView(tile("Shorter") { step(-5) }, hlp(1f))
+        r.addView(tile("Taller") { step(5) }, hlp(1f))
+        val done = tile("Done", null, pal.accent) { viewMode = 0; renderBody() }
+        done.setTextColor(pal.bg)
+        r.addView(done, hlp(1f))
+        col.addView(r, LinearLayout.LayoutParams(-1, 0, 1f))
+        return col
+    }
+
+    private fun editView(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setBackgroundColor(pal.bg)
+        col.addView(header("Text editing"), LinearLayout.LayoutParams(-1, dp(40)))
+        fun meta() = if (selMode) KeyEvent.META_SHIFT_ON else 0
+        fun mv(code: Int, extra: Int = 0) { flushAvro(); sendKey(code, meta() or extra) }
+        fun ctx(id: Int) { flushAvro(); currentInputConnection?.performContextMenuAction(id) }
+
+        val main = LinearLayout(this)
+        main.orientation = LinearLayout.HORIZONTAL
+        val left = tile("←")
+        rep(left) { mv(KeyEvent.KEYCODE_DPAD_LEFT) }
+        val right = tile("→")
+        rep(right) { mv(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        val up = tile("↑")
+        rep(up) { mv(KeyEvent.KEYCODE_DPAD_UP) }
+        val down = tile("↓")
+        rep(down) { mv(KeyEvent.KEYCODE_DPAD_DOWN) }
+        val sel = tile("Select", null, if (selMode) pal.accent else pal.key)
+        if (selMode) sel.setTextColor(pal.bg)
+        sel.setOnClickListener { selMode = !selMode; renderBody() }
+        val mid = LinearLayout(this)
+        mid.orientation = LinearLayout.VERTICAL
+        mid.addView(up, vlp()); mid.addView(sel, vlp()); mid.addView(down, vlp())
+        val acts = LinearLayout(this)
+        acts.orientation = LinearLayout.VERTICAL
+        acts.addView(tile("Select all", null, pal.special) { ctx(android.R.id.selectAll) }, vlp())
+        acts.addView(tile("Copy", null, pal.special) { ctx(android.R.id.copy) }, vlp())
+        acts.addView(tile("Paste", null, pal.special) { ctx(android.R.id.paste) }, vlp())
+        main.addView(left, hlp(1f)); main.addView(mid, hlp(1f)); main.addView(right, hlp(1f)); main.addView(acts, hlp(1.2f))
+        col.addView(main, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val bottom = LinearLayout(this)
+        bottom.orientation = LinearLayout.HORIZONTAL
+        val b1 = tile("|< Line"); b1.textSize = 12f
+        b1.setOnClickListener { mv(KeyEvent.KEYCODE_MOVE_HOME) }
+        val b2 = tile("Line >|"); b2.textSize = 12f
+        b2.setOnClickListener { mv(KeyEvent.KEYCODE_MOVE_END) }
+        val b3 = tile("|< All"); b3.textSize = 12f
+        b3.setOnClickListener { mv(KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.META_CTRL_ON) }
+        val b4 = tile("All >|"); b4.textSize = 12f
+        b4.setOnClickListener { mv(KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_CTRL_ON) }
+        val bk = tile("⌫", null, pal.special)
+        rep(bk) { onDelete() }
+        bottom.addView(b1, hlp(1f)); bottom.addView(b2, hlp(1f)); bottom.addView(b3, hlp(1f)); bottom.addView(b4, hlp(1f)); bottom.addView(bk, hlp(1f))
+        col.addView(bottom, LinearLayout.LayoutParams(-1, dp(46)))
+        return col
     }
 
     // ---------------------------------------------------------------- clipboard
@@ -447,7 +628,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             head.addView(tv, LinearLayout.LayoutParams(-2, -2, w))
             return tv
         }
-        t("◀ Back", 0f) { showClip = false; renderBody() }
+        t("◀ Back", 0f) { viewMode = 0; renderBody() }
         t("Clipboard", 1f) { }.gravity = Gravity.CENTER
         t("Clear all", 0f) { clips.clear(); saveClips(); renderBody() }
         col.addView(head)
@@ -466,7 +647,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             tv.setTextColor(pal.text)
             tv.setBackgroundColor(pal.key)
             tv.setPadding(dp(14), dp(10), dp(14), dp(10))
-            tv.setOnClickListener { showClip = false; renderBody(); typeRaw(c) }
+            tv.setOnClickListener { viewMode = 0; renderBody(); typeRaw(c) }
             tv.setOnLongClickListener { clips.remove(c); saveClips(); renderBody(); true }
             val lp = LinearLayout.LayoutParams(-1, -2)
             lp.setMargins(dp(8), dp(3), dp(8), dp(3))

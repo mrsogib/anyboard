@@ -15,7 +15,8 @@ class Key(
     val w: Float = 1f,
     val type: Int = T_CHAR,
     val alts: String = "",
-    val shiftLabel: String? = null
+    val shiftLabel: String? = null,
+    val hold: Int = 0 // long-press action: 1 undo, 2 copy, 3 paste
 ) {
     fun shown(shift: Boolean): String = if (shift) (shiftLabel ?: label.uppercase()) else label
     val altList: List<String> get() = if (alts.isBlank()) emptyList() else alts.trim().split(' ')
@@ -36,14 +37,16 @@ object Layouts {
 
     // Long-press alternates for Bijoy keys: independent vowels, extra marks, common conjuncts.
     private val BN_ALT = mapOf(
-        "ঙ" to "ং ঃ \u0981 \u09CE", "া" to "আ", "ি" to "ই ঈ", "ু" to "উ ঊ", "ৃ" to "ঋ",
-        "ে" to "এ ঐ", "ও" to "ঔ", "ম" to "\u0981 ঃ", "র" to "\u09CE", "ক" to "ক\u09CDষ", "জ" to "জ\u09CDঞ"
+        "ঙ" to "ং ঃ \u0981 \u09CE", "া" to "আ অ", "ি" to "ই ঈ", "ু" to "উ ঊ", "ৃ" to "ঋ এ ঐ ও ঔ",
+        "ক" to "ক\u09CDষ", "জ" to "জ\u09CDঞ"
     )
 
     // ===== Bijoy layout table: "normal shifted" per key. Edit here if your Bijoy differs. =====
     private const val BJ1 = "ঙ ং,য \u09DF,ড ঢ,প ফ,ট ঠ,চ ছ,জ ঝ,হ ঞ,গ ঘ,\u09DC \u09DD"
     private const val BJ2 = "ৃ র\u09CD,ু ূ,ি ী,া অ,\u09CD ।,ব ভ,ক খ,ত থ,দ ধ"
-    private const val BJ3 = "\u09CDর \u09CDয,ও ৗ,ে ৈ,র ল,ন ষ,স শ,ম \u0981"
+    private const val BJ3 = "\u09CDর \u09CDয,ও ৗ,ে ৈ,র ল,ন ণ,স ষ,ম শ"
+
+    private val HOLD = intArrayOf(1, 2, 2, 3) // z x c v
 
     private fun pairs(s: String) = s.split(',').map { it.split(' ') }
 
@@ -79,11 +82,15 @@ object Layouts {
             if (mode == BIJOY) {
                 pairs(BJ1).forEachIndexed { i, p -> top.add(Key(p[0], 1f, T_CHAR, bnAlt(p[0], numRow, i), p[1])) }
                 pairs(BJ2).forEach { p -> mid.add(Key(p[0], 1f, T_CHAR, bnAlt(p[0], true, -1), p[1])) }
-                pairs(BJ3).forEach { p -> low.add(Key(p[0], 1f, T_CHAR, bnAlt(p[0], true, -1), p[1])) }
+                pairs(BJ3).forEachIndexed { i, p ->
+                    low.add(if (i < 4) Key(p[0], 1f, T_CHAR, "", p[1], HOLD[i]) else Key(p[0], 1f, T_CHAR, bnAlt(p[0], true, -1), p[1]))
+                }
             } else {
                 "qwertyuiop".forEachIndexed { i, c -> top.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, numRow, i))) }
                 "asdfghjkl".forEach { c -> mid.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1))) }
-                "zxcvbnm".forEach { c -> low.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1))) }
+                "zxcvbnm".forEachIndexed { i, c ->
+                    low.add(if (i < 4) Key(c.toString(), 1f, T_CHAR, "", null, HOLD[i]) else Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1)))
+                }
             }
             val dot = if (mode == AVRO) Key("।", 1f, T_CHAR, ". ? ! : ; … ॥")
             else Key(".", 1f, T_CHAR, if (bn) "। ॥ ? ! : ; …" else "? ! : ; ' \" - …")

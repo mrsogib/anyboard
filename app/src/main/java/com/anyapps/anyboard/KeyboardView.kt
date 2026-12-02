@@ -32,6 +32,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         fun onSpaceHold()
         fun onSwipe(seq: String)
         fun onAlt(text: String)
+        fun onHold(action: Int)
     }
 
     var listener: Listener? = null
@@ -162,6 +163,11 @@ class KeyboardView(ctx: Context) : View(ctx) {
             if (k.type == T_SHIFT && shift == 2) {
                 c.drawRect(kr.centerX() - 8f * d, kr.bottom - 8f * d, kr.centerX() + 8f * d, kr.bottom - 6f * d, tp)
             }
+            if (k.hold != 0) {
+                tp.textSize = 9f * d
+                tp.color = (pal.text and 0x00FFFFFF) or 0x99000000.toInt()
+                c.drawText(when (k.hold) { 1 -> "undo"; 2 -> "copy"; else -> "paste" }, kr.centerX(), kr.top + 11f * d, tp)
+            }
             if (k.type == T_CHAR && k.alts.isNotBlank()) {
                 tp.textSize = 10f * d
                 tp.color = (pal.text and 0x00FFFFFF) or 0x99000000.toInt()
@@ -216,7 +222,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             listener?.onDelete()
             handler.postDelayed(delRun, 400)
         } else if (k.type == T_CHAR && previewOn) showPreview(ki)
-        if ((k.type == T_CHAR && k.alts.isNotBlank()) || k.type == T_SPACE) handler.postDelayed(longRun, 380)
+        if ((k.type == T_CHAR && (k.alts.isNotBlank() || k.hold != 0)) || k.type == T_SPACE) handler.postDelayed(longRun, 380)
         invalidate()
     }
 
@@ -266,6 +272,11 @@ class KeyboardView(ctx: Context) : View(ctx) {
             consumed = true
             buzz()
             listener?.onSpaceHold()
+        } else if (k.type == T_CHAR && k.hold != 0) {
+            consumed = true
+            hidePreview()
+            buzz()
+            listener?.onHold(k.hold)
         } else if (k.type == T_CHAR && k.alts.isNotBlank()) {
             buzz()
             showAlts(pressed.coerceAtLeast(0))
