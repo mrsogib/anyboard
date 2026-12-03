@@ -2,6 +2,11 @@ package com.anyapps.anyboard
 
 import android.content.Context
 
+val OPTS = listOf(
+    "edit" to "Text editing", "clip" to "Clipboard", "float" to "Floating keyboard", "voice" to "Voice typing",
+    "onehand" to "One-handed", "theme" to "Theme (AMOLED)", "resize" to "Resize", "settings" to "Settings"
+)
+
 class Prefs(ctx: Context) {
     private val sp = ctx.applicationContext.getSharedPreferences("anyboard", Context.MODE_PRIVATE)
     fun b(k: String, d: Boolean) = sp.getBoolean(k, d)
@@ -16,6 +21,10 @@ class Prefs(ctx: Context) {
         }
         e.apply()
     }
+
+    /** pre = "tb" (toolbar) or "mn" (menu). Defaults: toolbar = float + voice; menu = everything else. */
+    fun opt(pre: String, id: String): Boolean =
+        b(pre + "_" + id, if (pre == "tb") (id == "float" || id == "voice") else (id != "float" && id != "voice"))
 
     val vibrate get() = b("vibrate", true)
     val sound get() = b("sound", false)

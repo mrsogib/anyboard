@@ -3,7 +3,9 @@ package com.anyapps.anyboard
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -56,7 +58,6 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private var pid = -1
     private var down = -1
     private var pressed = -1
-    private var downX = 0f
     private var spX = 0f
     private var lastX = 0f
     private var lastY = 0f
@@ -65,13 +66,20 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private var swiping = false
     private val path = StringBuilder()
 
+    // long-press popup (grid of alternates)
     private var altPop: PopupWindow? = null
-    private var altRow: LinearLayout? = null
     private var altItems: List<String> = emptyList()
+    private var altCells = ArrayList<TextView?>()
     private var altSel = 0
+    private var altCols = 1
+    private var altRows = 1
     private var altLeft = 0
-    private var altW = 1
-    private var altLoc0 = 0
+    private var altTop = 0
+    private var altLocX = 0
+    private var altLocY = 0
+    private val altW = (42 * d).toInt()
+    private val altH = (48 * d).toInt()
+    private val altPad = (6 * d).toInt()
     private var pv: PopupWindow? = null
     private var pvText: TextView? = null
 
@@ -106,9 +114,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         }
     }
 
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        relayout()
-    }
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { relayout() }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
@@ -118,6 +124,15 @@ class KeyboardView(ctx: Context) : View(ctx) {
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         cancelAll()
+    }
+
+    private fun effHold(k: Key) = if (k.type == T_CHAR && shift == 0) k.hold else 0
+
+    private fun effAlts(k: Key): List<String> {
+        if (k.type != T_CHAR) return emptyList()
+        if (k.hold != 0 && shift == 0) return emptyList()
+        if (shift != 0 && k.shiftLabel != null) return emptyList()
+        return k.altList
     }
 
     private fun keyAt(x: Float, y: Float): Int {
@@ -137,10 +152,12 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private fun ltr(k: Key): Char? =
         if (k.type == T_CHAR && k.label.length == 1 && k.label[0] in 'a'..'z') k.label[0] else null
 
+    private fun faded(c: Int) = (c and 0x00FFFFFF) or 0x99000000.toInt()
+
     override fun onDraw(c: Canvas) {
         c.drawColor(pal.bg)
         val ins = 2.5f * d
-        val rad = 7f * d
+        val rad = 8f * d
         for (i in keys.indices) {
             val k = keys[i]
             if (k.type == T_PAD) continue
@@ -155,23 +172,33 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 else -> pal.key
             }
             c.drawRoundRect(kr, rad, rad, fill)
-            val lab = if (k.type == T_CHAR) k.shown(shift != 0) else k.label
-            tp.color = if (shiftOn) pal.bg else pal.text
-            tp.textSize = (if (k.type == T_SPACE) 13f else if (lab.length > 2) 14f else 21f) * d
-            val fm = tp.fontMetrics
-            c.drawText(lab, kr.centerX(), kr.centerY() - (fm.ascent + fm.descent) / 2, tp)
-            if (k.type == T_SHIFT && shift == 2) {
-                c.drawRect(kr.centerX() - 8f * d, kr.bottom - 8f * d, kr.centerX() + 8f * d, kr.bottom - 6f * d, tp)
+            val fg = if (shiftOn) pal.bg else pal.text
+            if (k.icon >= 0) {
+                val ic = if (k.type == T_SHIFT && shift != 0) Icons.SHIFT_ON else k.icon
+                Icons.draw(c, ic, kr.centerX(), kr.centerY(), minOf(kr.height(), kr.width()) * 0.27f, fg)
+                if (k.type == T_SHIFT && shift == 2) {
+                    fill.color = fg
+                    c.drawRect(kr.centerX() - 8f * d, kr.bottom - 7f * d, kr.centerX() + 8f * d, kr.bottom - 5f * d, fill)
+                }
+            } else {
+                val lab = if (k.type == T_CHAR) k.shown(shift != 0) else k.label
+                tp.color = fg
+                tp.textSize = (if (k.type == T_SPACE) 13f else if (lab.length > 2) 14f else 21f) * d
+                val fm = tp.fontMetrics
+                c.drawText(lab, kr.centerX(), kr.centerY() - (fm.ascent + fm.descent) / 2, tp)
             }
-            if (k.hold != 0) {
+            val eh = effHold(k)
+            if (eh != 0) {
                 tp.textSize = 9f * d
-                tp.color = (pal.text and 0x00FFFFFF) or 0x99000000.toInt()
-                c.drawText(when (k.hold) { 1 -> "undo"; 2 -> "copy"; else -> "paste" }, kr.centerX(), kr.top + 11f * d, tp)
-            }
-            if (k.type == T_CHAR && k.alts.isNotBlank()) {
-                tp.textSize = 10f * d
-                tp.color = (pal.text and 0x00FFFFFF) or 0x99000000.toInt()
-                c.drawText(k.altList[0], kr.right - 8f * d, kr.top + 12f * d, tp)
+                tp.color = faded(pal.text)
+                c.drawText(when (eh) { 1 -> "undo"; 2 -> "copy"; 3 -> "paste"; else -> "clip" }, kr.centerX(), kr.top + 11f * d, tp)
+            } else {
+                val h = effAlts(k).firstOrNull()
+                if (h != null && h != k.shown(shift != 0)) {
+                    tp.textSize = 10f * d
+                    tp.color = faded(pal.text)
+                    c.drawText(h, kr.right - 8f * d, kr.top + 12f * d, tp)
+                }
             }
         }
     }
@@ -211,7 +238,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         lastX = x; lastY = y
         val ki = keyAt(x, y)
         if (ki < 0) return
-        down = ki; pressed = ki; downX = x; spX = x
+        down = ki; pressed = ki; spX = x
         consumed = false; spaceSwiped = false; swiping = false
         path.setLength(0)
         val k = keys[ki]
@@ -222,14 +249,16 @@ class KeyboardView(ctx: Context) : View(ctx) {
             listener?.onDelete()
             handler.postDelayed(delRun, 400)
         } else if (k.type == T_CHAR && previewOn) showPreview(ki)
-        if ((k.type == T_CHAR && (k.alts.isNotBlank() || k.hold != 0)) || k.type == T_SPACE) handler.postDelayed(longRun, 380)
+        if (k.type == T_SPACE || (k.type == T_CHAR && (effHold(k) != 0 || effAlts(k).isNotEmpty()))) {
+            handler.postDelayed(longRun, 380)
+        }
         invalidate()
     }
 
     private fun move(x: Float, y: Float) {
         lastX = x; lastY = y
         if (down < 0) return
-        if (altPop != null) { updateAlt(x); return }
+        if (altPop != null) { updateAlt(x, y); return }
         val k = keys[down]
         if (k.type == T_SPACE) {
             if (consumed) return
@@ -268,16 +297,17 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private fun onLong() {
         if (down < 0) return
         val k = keys[down]
+        val eh = effHold(k)
         if (k.type == T_SPACE) {
             consumed = true
             buzz()
             listener?.onSpaceHold()
-        } else if (k.type == T_CHAR && k.hold != 0) {
+        } else if (eh != 0) {
             consumed = true
             hidePreview()
             buzz()
-            listener?.onHold(k.hold)
-        } else if (k.type == T_CHAR && k.alts.isNotBlank()) {
+            listener?.onHold(eh)
+        } else if (k.type == T_CHAR && effAlts(k).isNotEmpty()) {
             buzz()
             showAlts(pressed.coerceAtLeast(0))
         }
@@ -324,64 +354,93 @@ class KeyboardView(ctx: Context) : View(ctx) {
         reset()
     }
 
+    private fun pill(color: Int, radius: Float): GradientDrawable {
+        val g = GradientDrawable()
+        g.setColor(color)
+        g.cornerRadius = radius
+        return g
+    }
+
+    private fun selectAlt(i: Int) {
+        altCells.getOrNull(altSel)?.let { it.background = null; it.setTextColor(pal.text) }
+        altCells.getOrNull(i)?.let {
+            val g = GradientDrawable()
+            g.shape = GradientDrawable.OVAL
+            g.setColor(pal.accent)
+            it.background = g
+            it.setTextColor(pal.bg)
+        }
+        altSel = i
+    }
+
     private fun showAlts(ki: Int) {
         hidePreview()
-        val items = keys[ki].altList
+        val items = effAlts(keys[ki]).map { if (shift != 0) it.uppercase() else it }
         if (items.isEmpty()) return
         altItems = items
-        altSel = 0
-        val row = LinearLayout(context)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.setBackgroundColor(pal.pop)
-        val iw = (44 * d).toInt()
-        val ih = (52 * d).toInt()
-        items.forEachIndexed { i, s ->
-            val tv = TextView(context)
-            tv.text = s
-            tv.gravity = Gravity.CENTER
-            tv.textSize = 22f
-            tv.setTextColor(pal.text)
-            tv.setBackgroundColor(if (i == 0) pal.accent else 0)
-            row.addView(tv, LinearLayout.LayoutParams(iw, ih))
+        val n = items.size
+        altCols = if (n <= 6) n else (n + 1) / 2
+        altRows = (n + altCols - 1) / altCols
+        val box = LinearLayout(context)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = pill(pal.pop, 24 * d)
+        box.setPadding(altPad, altPad, altPad, altPad)
+        altCells = ArrayList()
+        for (i in 0 until n) altCells.add(null)
+        for (vr in 0 until altRows) {
+            val row = LinearLayout(context)
+            row.orientation = LinearLayout.HORIZONTAL
+            for (cc in 0 until altCols) {
+                val idx = (altRows - 1 - vr) * altCols + cc
+                val tv = TextView(context)
+                tv.gravity = Gravity.CENTER
+                tv.textSize = 22f
+                tv.setTextColor(pal.text)
+                if (idx < n) { tv.text = items[idx]; altCells[idx] = tv }
+                row.addView(tv, LinearLayout.LayoutParams(altW, altH))
+            }
+            box.addView(row)
         }
-        val w = iw * items.size
+        val pw = altCols * altW + 2 * altPad
+        val ph = altRows * altH + 2 * altPad
         val loc = IntArray(2)
         getLocationInWindow(loc)
         val r = rects[ki]
-        val maxX = maxOf(0, resources.displayMetrics.widthPixels - w)
-        val x = (loc[0] + r.centerX() - w / 2f).toInt().coerceIn(0, maxX)
-        val y = (loc[1] + r.top - ih - 4 * d).toInt()
-        val p = PopupWindow(row, w, ih)
+        val maxX = maxOf(0, resources.displayMetrics.widthPixels - pw)
+        altLeft = (loc[0] + r.centerX() - pw / 2f).toInt().coerceIn(0, maxX)
+        altTop = (loc[1] + r.top - ph - 6 * d).toInt()
+        altLocX = loc[0]
+        altLocY = loc[1]
+        val p = PopupWindow(box, pw, ph)
         p.isClippingEnabled = false
         p.isTouchable = false
-        p.showAtLocation(this, Gravity.NO_GRAVITY, x, y)
-        altPop = p; altRow = row; altLeft = x; altW = iw; altLoc0 = loc[0]
+        p.showAtLocation(this, Gravity.NO_GRAVITY, altLeft, altTop)
+        altPop = p
+        altSel = 0
+        selectAlt(0)
     }
 
-    private fun updateAlt(x: Float) {
-        val idx = ((x + altLoc0 - altLeft) / altW).toInt().coerceIn(0, altItems.size - 1)
-        if (idx != altSel) {
-            altRow?.getChildAt(altSel)?.setBackgroundColor(0)
-            altRow?.getChildAt(idx)?.setBackgroundColor(pal.accent)
-            altSel = idx
-        }
+    private fun updateAlt(x: Float, y: Float) {
+        val col = ((x + altLocX - altLeft - altPad) / altW).toInt().coerceIn(0, altCols - 1)
+        val vr = ((y + altLocY - altTop - altPad) / altH).toInt().coerceIn(0, altRows - 1)
+        val idx = (altRows - 1 - vr) * altCols + col
+        if (idx < altItems.size && idx != altSel) selectAlt(idx)
     }
 
     private fun dismissAlt() {
         altPop?.dismiss()
         altPop = null
-        altRow = null
     }
 
     private fun showPreview(ki: Int) {
         val k = keys[ki]
         if (!previewOn || k.type != T_CHAR) return
         val r = rects[ki]
-        val w = (r.width() * 1.25f).toInt().coerceAtLeast((40 * d).toInt())
-        val h = (r.height() * 1.35f).toInt()
+        val w = (r.width() * 1.25f).toInt().coerceAtLeast((44 * d).toInt())
+        val h = (r.height() * 1.3f).toInt()
         val tv = pvText ?: TextView(context).also { it.gravity = Gravity.CENTER; it.textSize = 26f; pvText = it }
         tv.setTextColor(pal.text)
-        tv.setBackgroundColor(pal.pop)
+        tv.background = pill(pal.pop, h / 2f)
         tv.text = k.shown(shift != 0)
         val loc = IntArray(2)
         getLocationInWindow(loc)
@@ -394,5 +453,21 @@ class KeyboardView(ctx: Context) : View(ctx) {
 
     private fun hidePreview() {
         pv?.dismiss()
+    }
+}
+
+/** Triangle drawn in a bottom corner of the floating keyboard: drag it to resize. */
+class CornerView(ctx: Context, private val left: Boolean, private val col: Int) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    override fun onDraw(c: Canvas) {
+        p.color = col
+        val w = width.toFloat()
+        val h = height.toFloat()
+        path.reset()
+        if (left) { path.moveTo(0f, 0f); path.lineTo(0f, h); path.lineTo(w, h) }
+        else { path.moveTo(w, 0f); path.lineTo(w, h); path.lineTo(0f, h) }
+        path.close()
+        c.drawPath(path, p)
     }
 }

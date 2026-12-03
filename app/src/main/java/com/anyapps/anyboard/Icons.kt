@@ -1,0 +1,181 @@
+package com.anyapps.anyboard
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.view.View
+
+/** Vector-style icons drawn with Canvas (no image files, no dependencies). */
+object Icons {
+    const val GRID = 0
+    const val IBEAM = 1
+    const val KBD = 2
+    const val CLIP = 3
+    const val MIC = 4
+    const val GEAR = 5
+    const val PALETTE = 6
+    const val ONEHAND = 7
+    const val RESIZE = 8
+    const val FLOAT = 9
+    const val PIN = 10
+    const val PIN_ON = 11
+    const val BACK = 12
+    const val CLOSE = 13
+    const val SHIFT = 14
+    const val SHIFT_ON = 15
+    const val DEL = 16
+    const val ENTER = 17
+    const val LEFT = 18
+    const val RIGHT = 19
+    const val UP = 20
+    const val DOWN = 21
+    const val LSTART = 22
+    const val LEND = 23
+    const val TOP = 24
+    const val BOTTOM = 25
+
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private val rf = RectF()
+
+    fun draw(c: Canvas, id: Int, cx: Float, cy: Float, s: Float, color: Int) {
+        p.color = color
+        p.strokeWidth = s * 0.14f
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        p.style = Paint.Style.STROKE
+        fun fill() { p.style = Paint.Style.FILL }
+        fun stroke() { p.style = Paint.Style.STROKE }
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) {
+            c.drawLine(cx + x1 * s, cy + y1 * s, cx + x2 * s, cy + y2 * s, p)
+        }
+        fun poly(close: Boolean, vararg v: Float) {
+            path.reset()
+            path.moveTo(cx + v[0] * s, cy + v[1] * s)
+            var i = 2
+            while (i + 1 < v.size) { path.lineTo(cx + v[i] * s, cy + v[i + 1] * s); i += 2 }
+            if (close) path.close()
+            c.drawPath(path, p)
+        }
+        fun rect(l: Float, t: Float, r: Float, b: Float, rad: Float) {
+            rf.set(cx + l * s, cy + t * s, cx + r * s, cy + b * s)
+            c.drawRoundRect(rf, rad * s, rad * s, p)
+        }
+        when (id) {
+            GRID -> {
+                fill()
+                for (dx in listOf(-0.5f, 0.5f)) for (dy in listOf(-0.5f, 0.5f)) rect(dx - 0.4f, dy - 0.4f, dx + 0.4f, dy + 0.4f, 0.15f)
+            }
+            IBEAM -> {
+                line(0f, -0.6f, 0f, 0.6f); line(-0.28f, -0.6f, 0.28f, -0.6f); line(-0.28f, 0.6f, 0.28f, 0.6f)
+                fill()
+                poly(true, -0.95f, 0f, -0.55f, -0.32f, -0.55f, 0.32f)
+                poly(true, 0.95f, 0f, 0.55f, -0.32f, 0.55f, 0.32f)
+            }
+            KBD -> {
+                rect(-1f, -0.65f, 1f, 0.65f, 0.18f)
+                fill()
+                for (r in 0..1) for (k in 0..3) c.drawCircle(cx + (-0.6f + k * 0.4f) * s, cy + (-0.3f + r * 0.3f) * s, s * 0.07f, p)
+                stroke()
+                line(-0.45f, 0.38f, 0.45f, 0.38f)
+            }
+            CLIP -> {
+                rect(-0.7f, -0.75f, 0.7f, 0.95f, 0.15f)
+                fill()
+                rect(-0.38f, -0.98f, 0.38f, -0.55f, 0.12f)
+                stroke()
+                line(-0.4f, -0.05f, 0.4f, -0.05f); line(-0.4f, 0.3f, 0.4f, 0.3f); line(-0.4f, 0.65f, 0.1f, 0.65f)
+            }
+            MIC -> {
+                fill()
+                rect(-0.3f, -0.95f, 0.3f, 0.25f, 0.3f)
+                stroke()
+                rf.set(cx - 0.62f * s, cy - 0.5f * s, cx + 0.62f * s, cy + 0.55f * s)
+                c.drawArc(rf, 0f, 180f, false, p)
+                line(0f, 0.55f, 0f, 0.95f); line(-0.35f, 0.95f, 0.35f, 0.95f)
+            }
+            GEAR -> {
+                c.drawCircle(cx, cy, s * 0.6f, p)
+                c.drawCircle(cx, cy, s * 0.22f, p)
+                fill()
+                for (i in 0 until 8) {
+                    c.save()
+                    c.rotate(i * 45f, cx, cy)
+                    rf.set(cx - 0.13f * s, cy - 1.0f * s, cx + 0.13f * s, cy - 0.66f * s)
+                    c.drawRoundRect(rf, 0.05f * s, 0.05f * s, p)
+                    c.restore()
+                }
+            }
+            PALETTE -> {
+                c.drawCircle(cx, cy, s * 0.9f, p)
+                fill()
+                c.drawCircle(cx - 0.35f * s, cy - 0.25f * s, s * 0.12f, p)
+                c.drawCircle(cx + 0.05f * s, cy - 0.45f * s, s * 0.12f, p)
+                c.drawCircle(cx + 0.45f * s, cy - 0.15f * s, s * 0.12f, p)
+                c.drawCircle(cx - 0.2f * s, cy + 0.3f * s, s * 0.12f, p)
+            }
+            ONEHAND -> {
+                rect(-0.5f, -0.95f, 0.5f, 0.95f, 0.15f)
+                line(-0.2f, 0f, 0.2f, 0f)
+                poly(false, 0.02f, -0.22f, 0.24f, 0f, 0.02f, 0.22f)
+            }
+            RESIZE -> {
+                line(-0.7f, 0.7f, 0.7f, -0.7f)
+                poly(false, 0.7f, -0.2f, 0.7f, -0.7f, 0.2f, -0.7f)
+                poly(false, -0.7f, 0.2f, -0.7f, 0.7f, -0.2f, 0.7f)
+            }
+            FLOAT -> {
+                rect(-0.95f, -0.8f, 0.3f, 0.25f, 0.12f)
+                fill()
+                rect(-0.3f, -0.15f, 0.95f, 0.85f, 0.12f)
+            }
+            PIN, PIN_ON -> {
+                c.save()
+                c.rotate(40f, cx, cy)
+                if (id == PIN_ON) fill() else stroke()
+                rect(-0.3f, -0.9f, 0.3f, 0.05f, 0.12f)
+                stroke()
+                line(-0.55f, 0.05f, 0.55f, 0.05f)
+                line(0f, 0.05f, 0f, 0.95f)
+                c.restore()
+            }
+            BACK -> { line(0.8f, 0f, -0.8f, 0f); poly(false, -0.2f, -0.6f, -0.8f, 0f, -0.2f, 0.6f) }
+            CLOSE -> { line(-0.6f, -0.6f, 0.6f, 0.6f); line(0.6f, -0.6f, -0.6f, 0.6f) }
+            SHIFT, SHIFT_ON -> {
+                if (id == SHIFT_ON) fill()
+                poly(true, 0f, -0.9f, 0.85f, -0.05f, 0.4f, -0.05f, 0.4f, 0.8f, -0.4f, 0.8f, -0.4f, -0.05f, -0.85f, -0.05f)
+            }
+            DEL -> {
+                poly(true, -0.95f, 0f, -0.4f, -0.7f, 0.9f, -0.7f, 0.9f, 0.7f, -0.4f, 0.7f)
+                line(0f, -0.28f, 0.55f, 0.28f); line(0.55f, -0.28f, 0f, 0.28f)
+            }
+            ENTER -> {
+                poly(false, 0.8f, -0.7f, 0.8f, 0.15f, -0.7f, 0.15f)
+                poly(false, -0.2f, -0.45f, -0.7f, 0.15f, -0.2f, 0.75f)
+            }
+            LEFT -> poly(false, 0.35f, -0.8f, -0.4f, 0f, 0.35f, 0.8f)
+            RIGHT -> poly(false, -0.35f, -0.8f, 0.4f, 0f, -0.35f, 0.8f)
+            UP -> poly(false, -0.8f, 0.35f, 0f, -0.4f, 0.8f, 0.35f)
+            DOWN -> poly(false, -0.8f, -0.35f, 0f, 0.4f, 0.8f, -0.35f)
+            LSTART -> { line(-0.75f, -0.75f, -0.75f, 0.75f); poly(false, 0.5f, -0.65f, -0.15f, 0f, 0.5f, 0.65f) }
+            LEND -> { line(0.75f, -0.75f, 0.75f, 0.75f); poly(false, -0.5f, -0.65f, 0.15f, 0f, -0.5f, 0.65f) }
+            TOP -> { line(-0.75f, -0.75f, 0.75f, -0.75f); poly(false, -0.65f, 0.5f, 0f, -0.15f, 0.65f, 0.5f) }
+            BOTTOM -> { line(-0.75f, 0.75f, 0.75f, 0.75f); poly(false, -0.65f, -0.5f, 0f, 0.15f, 0.65f, -0.5f) }
+        }
+    }
+}
+
+class IconView(ctx: Context, var id: Int, var color: Int, var bgColor: Int = 0, var scale: Float = 0.3f) : View(ctx) {
+    private val bp = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (bgColor != 0) {
+            bp.color = bgColor
+            c.drawCircle(w / 2, h / 2, minOf(w, h) * 0.45f, bp)
+        }
+        Icons.draw(c, id, w / 2, h / 2, minOf(w, h) * scale, color)
+    }
+}

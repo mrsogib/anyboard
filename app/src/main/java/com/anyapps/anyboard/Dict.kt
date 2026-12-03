@@ -101,7 +101,7 @@ class Dict(private val ctx: Context) {
             for (c in w) if (cw.isEmpty() || cw.last() != c) cw.append(c)
             var p = 0
             for (c in seq) if (p < cw.length && c == cw[p]) p++
-            if (p == cw.length) scored.add(Pair(w, (seq.length - cw.length) * 10 + rank / 20))
+            if (p == cw.length) scored.add(Pair(w, (seq.length - cw.length) * 10 + minOf(rank / 200, 40)))
         }
         learned.entries.forEach { if (!isBn(it.key)) consider(it.key, 0) }
         en.forEachIndexed { i, w -> consider(w, i + 5) }
