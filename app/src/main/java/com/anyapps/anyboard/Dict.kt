@@ -10,6 +10,7 @@ class Dict(private val ctx: Context) {
     private val bnSkel = ArrayList<String>()
     private val learned = HashMap<String, Int>()
     private var dirty = 0
+    var onSaved: (() -> Unit)? = null
     private val file = File(ctx.filesDir, "learned.txt")
 
     init {
@@ -115,12 +116,21 @@ class Dict(private val ctx: Context) {
         if (++dirty >= 15) save()
     }
 
+    fun exportWords(): List<Pair<String, Int>> = learned.entries.map { Pair(it.key, it.value) }
+
+    fun importWord(w: String, n: Int) {
+        if (w.length < 2) return
+        learned[w] = maxOf(learned[w] ?: 0, n)
+        dirty++
+    }
+
     fun save() {
         dirty = 0
         try {
             file.writeText(learned.entries.joinToString("\n") { it.key + "\t" + it.value })
         } catch (e: Exception) {
         }
+        onSaved?.invoke()
     }
 
     fun clearLearned() {

@@ -45,6 +45,17 @@ object Layouts {
         'l' to "ł", 'd' to "ð"
     )
 
+    private val AVRO_ALT = mapOf(
+        'n' to "ং \u0981 ঃ", 't' to "\u09CE", 'r' to "ঋ ৃ \u09DC \u09DD", 'y' to "\u09DF",
+        'k' to "ক\u09CDষ", 'g' to "জ\u09CDঞ"
+    )
+
+    private val SYMALT = mapOf(
+        "$" to "৳ ¢ £ € ¥ ₹", "-" to "_ – — •", "(" to "[ { <", ")" to "] } >", "/" to "÷ \\", "*" to "† ‡ ★",
+        "+" to "± ×", "\"" to "“ ” „ « »", "'" to "‘ ’ ‚ ‹ ›", "!" to "¡", "?" to "¿", "=" to "≠ ≈ ∞",
+        "%" to "‰", "#" to "№", "&" to "§", "~" to "≈"
+    )
+
     // number-row popups (first item = the digit itself)
     private val NUMALT = listOf(
         "1 ¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "2 ² ⅔ ⅖", "3 ³ ¾ ⅗ ⅜", "4 ⁴ ⅘", "5 ⁵ ⅚ ⅝", "6 ⁶", "7 ⁷ ⅞", "8 ⁸", "9 ⁹"
@@ -65,17 +76,18 @@ object Layouts {
 
     private fun pairs(s: String) = s.split(',').map { it.split(' ') }
 
-    private fun bnAlt(l: String, numRow: Boolean, i: Int): String =
-        ((if (!numRow && i >= 0) "${BD[i]} " else "") + (BN_ALT[l] ?: "")).trim()
+    // every Bangla letter appears once: popup letters already on a key (or its Shift) are dropped
+    private val BJ_USED: Set<String> by lazy { (pairs(BJ1) + pairs(BJ2) + pairs(BJ3)).flatten().toSet() }
+
+    private fun bnAlt(l: String, numRow: Boolean, i: Int): String {
+        val extra = (BN_ALT[l] ?: "").split(' ').filter { it.isNotEmpty() && it !in BJ_USED }.distinct().joinToString(" ")
+        return ((if (!numRow && i >= 0) "${BD[i]} " else "") + extra).trim()
+    }
 
     private fun latAlt(c: Char, mode: Int, numRow: Boolean, i: Int): String {
         val d = if (!numRow && i >= 0) "${(i + 1) % 10} " else ""
         val h = (HINT[c] ?: "") + " "
-        val l = if (mode == EN) (LAT[c] ?: "") else when (c) {
-            'n' -> "ং \u0981 ঃ"
-            't' -> "\u09CE"
-            else -> ""
-        }
+        val l = if (mode == EN) (LAT[c] ?: "") else (AVRO_ALT[c] ?: "")
         return (d + h + l).trim()
     }
 
@@ -123,12 +135,12 @@ object Layouts {
             rows.add(listOf(Key("?123", 1.5f, T_SYM), Key(",", 1f, T_CHAR, "; : ! ? ' \" -"), sp, dot, enter))
         } else {
             val s1 = if (page == 1) listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/")
-            else listOf("~", "`", "|", "•", "√", "π", "÷", "×", "¶", "∆")
+            else listOf("~", "`", "|", "•", "√", "π", "÷", "×", "§", "∆")
             val s2 = if (page == 1) listOf("*", "\"", "'", ":", ";", "!", "?")
-            else listOf("%", "©", "®", "™", "[", "]", "৳")
-            rows.add(s1.map { Key(it) })
+            else listOf("%", "©", "®", "™", "✓", "[", "]")
+            rows.add(s1.map { Key(it, 1f, T_CHAR, SYMALT[it] ?: "") })
             if (page == 2) rows.add(listOf("£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\").map { Key(it) })
-            rows.add(listOf(Key(if (page == 1) "=\\<" else "?123", 1.5f, T_PAGE)) + s2.map { Key(it) } + del)
+            rows.add(listOf(Key(if (page == 1) "=\\<" else "?123", 1.5f, T_PAGE)) + s2.map { Key(it, 1f, T_CHAR, SYMALT[it] ?: "") } + del)
             rows.add(listOf(Key("ABC", 1.5f, T_ABC), Key(","), sp, Key("."), enter))
         }
         return rows

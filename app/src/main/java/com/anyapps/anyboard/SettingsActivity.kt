@@ -3,6 +3,7 @@ package com.anyapps.anyboard
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.content.Context
 import android.content.Intent
@@ -24,6 +25,8 @@ class SettingsActivity : Activity() {
     private lateinit var s2: TextView
     private lateinit var s3: TextView
     private lateinit var s4: TextView
+    private lateinit var s5: TextView
+    private lateinit var s5: TextView
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(b: Bundle?) {
@@ -116,6 +119,32 @@ class SettingsActivity : Activity() {
         s4 = TextView(this); col.addView(s4)
         btn("Allow screenshots in clipboard") { requestPerm(mediaPerm()) }
 
+        title("Backup (learned words, pinned text and images)")
+        s5 = TextView(this); col.addView(s5)
+        btn("Choose backup file (then it saves itself)") {
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "anyboard_backup.txt"), 11
+            )
+        }
+        btn("Back up now") { backupNow() }
+        btn("Restore from a backup file") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 12)
+        }
+
+        title("Backup (learned words, pinned text and images)")
+        s5 = TextView(this); col.addView(s5)
+        btn("Choose backup file (it then auto-saves)") {
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "anyboard_backup.txt"), 11
+            )
+        }
+        btn("Back up now") { backupNow() }
+        btn("Restore from a backup file") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 12)
+        }
+
         title("Data")
         btn("Forget learned words") {
             Dict.get(this).clearLearned()
@@ -128,6 +157,39 @@ class SettingsActivity : Activity() {
         setContentView(sv)
     }
 
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    private fun backupNow() {
+        val u = prefs.s("backup_uri", "")
+        if (u.isEmpty()) { toast("Choose a backup file first"); return }
+        try {
+            val os = try { contentResolver.openOutputStream(Uri.parse(u), "wt") } catch (e: Exception) { contentResolver.openOutputStream(Uri.parse(u), "w") }
+            os?.use { Backup.write(this, it) }
+            toast("Backed up")
+        } catch (e: Exception) {
+            toast("Backup failed. Choose the backup file again")
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val u = data?.data
+        if (resultCode != RESULT_OK || u == null) return
+        try {
+            if (requestCode == 11) {
+                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                prefs.put("backup_uri", u.toString())
+                backupNow()
+            } else if (requestCode == 12) {
+                val msg = contentResolver.openInputStream(u)?.use { Backup.read(this, it) } ?: "Could not read the file"
+                toast(msg)
+            }
+        } catch (e: Exception) {
+            toast("That didn't work: " + (e.message ?: ""))
+        }
+        updateStatus()
+    }
+
     private fun mediaPerm() =
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
 
@@ -137,9 +199,42 @@ class SettingsActivity : Activity() {
 
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
+    private fun backupNow() {
+        val u = prefs.s("backup_uri", "")
+        if (u.isEmpty()) { Toast.makeText(this, "Choose a backup file first", Toast.LENGTH_SHORT).show(); return }
+        try {
+            Dict.get(this).save()
+            contentResolver.openOutputStream(Uri.parse(u), "wt")?.use { Backup.write(this, it) }
+            Toast.makeText(this, "Backed up", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Backup failed. Choose the file again", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val u = data?.data
+        if (resultCode != RESULT_OK || u == null) return
+        try {
+            if (requestCode == 11) {
+                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                prefs.put("backup_uri", u.toString())
+                backupNow()
+            } else if (requestCode == 12) {
+                val msg = contentResolver.openInputStream(u)?.use { Backup.read(this, it) } ?: "Could not read the file"
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "That did not work: " + (e.message ?: ""), Toast.LENGTH_LONG).show()
+        }
+        updateStatus()
+    }
+
     private fun updateStatus() {
+        s5.text = if (prefs.s("backup_uri", "").isEmpty()) "No backup file chosen yet" else "✓ Backup file chosen, it saves itself"
         s3.text = if (granted(Manifest.permission.RECORD_AUDIO)) "✓ Microphone allowed" else "Microphone not allowed yet"
         s4.text = if (granted(mediaPerm())) "✓ Screenshots allowed" else "Screenshots not allowed yet"
+        s5.text = if (prefs.s("backup_uri", "").isEmpty()) "No backup file chosen yet" else "✓ Auto-backup is on"
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

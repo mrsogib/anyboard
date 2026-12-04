@@ -47,5 +47,10 @@
                 android:name="android.view.im"
                 android:resource="@xml/method" />
         </service>
+        <provider
+            android:name=".PinProvider"
+            android:authorities="com.anyapps.anyboard.pins"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
