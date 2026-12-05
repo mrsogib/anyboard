@@ -10,7 +10,7 @@ const val T_ABC = 6
 const val T_PAGE = 7
 const val T_PAD = 8
 
-/** hold: long-press action 1 undo, 2 copy, 3 paste, 4 open clipboard. icon: Icons.* or -1. */
+/** hold: long-press action 1 undo, 2 copy, 3 paste, 4 open clipboard, 5 redo. icon: Icons.* or -1. */
 class Key(
     val label: String,
     val w: Float = 1f,
@@ -20,7 +20,13 @@ class Key(
     val hold: Int = 0,
     val icon: Int = -1
 ) {
-    fun shown(shift: Boolean): String = if (shift) (shiftLabel ?: label.uppercase()) else label
+    val isNum: Boolean get() = type == T_CHAR && label.length == 1 && label[0].isDigit()
+
+    /** upper = capital letters / shifted letters; sym = number row shows its symbols (only after an explicit Shift tap). */
+    fun shown(upper: Boolean, sym: Boolean): String =
+        if (isNum) (if (sym) (shiftLabel ?: label) else label)
+        else if (upper) (shiftLabel ?: label.uppercase()) else label
+
     val altList: List<String> get() = if (alts.isBlank()) emptyList() else alts.trim().split(' ')
 }
 
@@ -36,7 +42,8 @@ object Layouts {
     private val HINT = mapOf(
         'q' to "%", 'w' to "\\", 'e' to "|", 'r' to "=", 't' to "[", 'y' to "]", 'u' to "<", 'i' to ">",
         'o' to "{", 'p' to "}", 'a' to "@", 's' to "#", 'd' to "\$", 'f' to "_", 'g' to "&", 'h' to "-",
-        'j' to "+", 'k' to "(", 'l' to ")", 'b' to ";", 'n' to "!", 'm' to "?"
+        'j' to "+", 'k' to "(", 'l' to ")", 'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":",
+        'b' to ";", 'n' to "!", 'm' to "?"
     )
 
     private val LAT = mapOf(
@@ -72,7 +79,7 @@ object Layouts {
     private const val BJ2 = "ৃ র\u09CD,ু ূ,ি ী,া অ,\u09CD ।,ব ভ,ক খ,ত থ,দ ধ"
     private const val BJ3 = "\u09CDর \u09CDয,ও ৗ,ে ৈ,র ল,ন ণ,স ষ,ম শ"
 
-    private val HOLD = intArrayOf(1, 2, 2, 3) // z x c v : undo copy copy paste
+    private val HOLD = intArrayOf(1, 2, 2, 3) // z x c v : undo copy copy paste (y = redo, hold 5)
 
     private fun pairs(s: String) = s.split(',').map { it.split(' ') }
 
@@ -91,6 +98,8 @@ object Layouts {
         return (d + h + l).trim()
     }
 
+    private fun symKey(s: String) = Key(s, 1f, T_CHAR, SYMALT[s] ?: "")
+
     fun build(mode: Int, page: Int, numRow: Boolean): List<List<Key>> {
         val rows = ArrayList<List<Key>>()
         val bn = mode != EN
@@ -103,7 +112,7 @@ object Layouts {
                 EN -> "English"
                 BIJOY -> "বাংলা · বিজয়"
                 else -> "বাংলা · অভ্র"
-            }, 4f, T_SPACE
+            }, 5f, T_SPACE
         )
         val enter = Key("", 1.5f, T_ENTER, icon = Icons.ENTER)
         val del = Key("", 1.5f, T_DEL, icon = Icons.DEL)
@@ -112,19 +121,20 @@ object Layouts {
             val mid = ArrayList<Key>()
             val low = ArrayList<Key>()
             if (mode == BIJOY) {
-                pairs(BJ1).forEachIndexed { i, p -> top.add(Key(p[0], 1f, T_CHAR, bnAlt(p[0], numRow, i), p[1])) }
+                pairs(BJ1).forEachIndexed { i, p ->
+                    top.add(Key(p[0], 1f, T_CHAR, bnAlt(p[0], numRow, i), p[1], if (i == 5) 5 else 0))
+                }
                 pairs(BJ2).forEach { p -> mid.add(Key(p[0], 1f, T_CHAR, bnAlt(p[0], true, -1), p[1])) }
                 pairs(BJ3).forEachIndexed { i, p ->
                     low.add(if (i < 4) Key(p[0], 1f, T_CHAR, "", p[1], HOLD[i]) else Key(p[0], 1f, T_CHAR, "", p[1]))
                 }
             } else {
-                "qwertyuiop".forEachIndexed { i, c -> top.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, numRow, i))) }
+                "qwertyuiop".forEachIndexed { i, c ->
+                    top.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, numRow, i), null, if (c == 'y') 5 else 0))
+                }
                 "asdfghjkl".forEach { c -> mid.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1))) }
                 "zxcvbnm".forEachIndexed { i, c ->
-                    low.add(
-                        if (i < 4) Key(c.toString(), 1f, T_CHAR, if (mode == EN) (LAT[c] ?: "") else "", null, HOLD[i])
-                        else Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1))
-                    )
+                    low.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1), null, if (i < 4) HOLD[i] else 0))
                 }
             }
             val dot = if (mode == AVRO) Key("।", 1f, T_CHAR, ". ? ! : ; … ॥")
@@ -134,13 +144,21 @@ object Layouts {
             rows.add(listOf(Key("", 1.5f, T_SHIFT, icon = Icons.SHIFT)) + low + del)
             rows.add(listOf(Key("?123", 1.5f, T_SYM), Key(",", 1f, T_CHAR, "; : ! ? ' \" -"), sp, dot, enter))
         } else {
-            val s1 = if (page == 1) listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/")
-            else listOf("~", "`", "|", "•", "√", "π", "÷", "×", "§", "∆")
-            val s2 = if (page == 1) listOf("*", "\"", "'", ":", ";", "!", "?")
-            else listOf("%", "©", "®", "™", "✓", "[", "]")
-            rows.add(s1.map { Key(it, 1f, T_CHAR, SYMALT[it] ?: "") })
-            if (page == 2) rows.add(listOf("£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\").map { Key(it) })
-            rows.add(listOf(Key(if (page == 1) "=\\<" else "?123", 1.5f, T_PAGE)) + s2.map { Key(it, 1f, T_CHAR, SYMALT[it] ?: "") } + del)
+            val s1: List<String>
+            val s2: List<String>
+            val s3: List<String>
+            if (page == 1) {
+                s1 = listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/", "*")
+                s2 = listOf("\"", "'", ":", ";", "!", "?", "%", "`", "÷", "=", "×")
+                s3 = listOf("π", "√", "{", "}", "[", "]", "^", ">", "<")
+            } else {
+                s1 = listOf("~", "|", "•", "§", "∆", "£", "¢", "€", "¥", "₹", "৳")
+                s2 = listOf("°", "\\", "©", "®", "™", "✓", "±", "¿", "¡", "…", "¶")
+                s3 = listOf("«", "»", "‹", "›", "†", "‡", "★", "№", "≈")
+            }
+            rows.add(s1.map { symKey(it) })
+            rows.add(s2.map { symKey(it) })
+            rows.add(listOf(Key(if (page == 1) "=\\<" else "?123", 1.5f, T_PAGE)) + s3.map { symKey(it) } + del)
             rows.add(listOf(Key("ABC", 1.5f, T_ABC), Key(","), sp, Key("."), enter))
         }
         return rows

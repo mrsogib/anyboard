@@ -6,6 +6,10 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
@@ -14,7 +18,7 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@android:drawable/ic_menu_edit"
+        android:icon="@drawable/ic_launcher"
         android:label="AnyBoard"
         android:theme="@android:style/Theme.DeviceDefault.Light.DarkActionBar">
         <activity

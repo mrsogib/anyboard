@@ -4,7 +4,7 @@ import android.content.Context
 
 val OPTS = listOf(
     "edit" to "Text editing", "clip" to "Clipboard", "float" to "Floating keyboard", "voice" to "Voice typing",
-    "onehand" to "One-handed", "theme" to "Theme (AMOLED)", "resize" to "Resize", "keymap" to "Key map / learn", "settings" to "Settings"
+    "onehand" to "One-handed", "theme" to "Theme (AMOLED)", "resize" to "Resize", "emoji" to "Emoji", "keymap" to "Key map / learn", "settings" to "Settings"
 )
 
 class Prefs(ctx: Context) {

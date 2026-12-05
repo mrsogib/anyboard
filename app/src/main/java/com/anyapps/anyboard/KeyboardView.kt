@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.Gravity
@@ -21,29 +22,43 @@ import android.widget.TextView
 import kotlin.math.abs
 
 class Pal(
-    val bg: Int, val key: Int, val special: Int, val text: Int,
+    val bg: Int, val key: Int, val special: Int, val specialFg: Int, val text: Int,
     val accent: Int, val press: Int, val pop: Int
 )
+
+/** Readable text colour (dark or white) on top of a background colour. */
+fun onColor(bg: Int): Int {
+    val l = (0.299 * ((bg shr 16) and 0xFF) + 0.587 * ((bg shr 8) and 0xFF) + 0.114 * (bg and 0xFF)) / 255.0
+    return if (l > 0.55) 0xFF1B1B1B.toInt() else 0xFFFFFFFF.toInt()
+}
 
 class KeyboardView(ctx: Context) : View(ctx) {
     interface Listener {
         fun onKey(k: Key, text: String)
         fun onAction(k: Key)
         fun onDelete()
-        fun onCursor(dir: Int)
+        fun onCursor(dir: Int, select: Boolean)
         fun onSpaceHold()
+        fun onShiftHold()
         fun onSwipe(seq: String)
         fun onAlt(text: String)
         fun onHold(action: Int)
     }
 
     var listener: Listener? = null
-    var pal = Pal(0, 0, 0, 0, 0, 0, 0)
-    var shift = 0
+    var pal = Pal(0, 0, 0, 0, 0, 0, 0, 0)
+
+    // shift state, set by the service
+    var upper = false   // letters are capital right now
+    var power = false   // Shift was tapped on purpose: z x c v y get edit powers, number row shows symbols, space = clipboard
+    var lock = false    // continuous caps
+    var sym = false     // number row shows its symbols
+
     var previewOn = true
     var swipeOn = false
     var vibrateOn = true
     var soundOn = false
+    var inset = 3.2f    // dp on each side of a key
 
     private val keys = ArrayList<Key>()
     private val rects = ArrayList<RectF>()
@@ -58,12 +73,15 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private var pid = -1
     private var down = -1
     private var pressed = -1
+    private var downX = 0f
     private var spX = 0f
     private var lastX = 0f
     private var lastY = 0f
     private var consumed = false
     private var spaceSwiped = false
     private var swiping = false
+    private var dblDrag = false
+    private var lastSpaceUp = 0L
     private val path = StringBuilder()
 
     // long-press popup (grid of alternates)
@@ -126,12 +144,22 @@ class KeyboardView(ctx: Context) : View(ctx) {
         cancelAll()
     }
 
-    private fun effHold(k: Key) = if (k.type == T_CHAR && shift == 0) k.hold else 0
+    // z x c v y: edit powers only while Shift was tapped on purpose
+    private fun effHold(k: Key): Int {
+        if (k.type != T_CHAR) return 0
+        return when (k.hold) {
+            0 -> 0
+            4 -> if (sym) 0 else 4
+            else -> if (power) k.hold else 0
+        }
+    }
 
     private fun effAlts(k: Key): List<String> {
         if (k.type != T_CHAR) return emptyList()
-        if (k.hold != 0 && shift == 0) return emptyList()
-        if (shift != 0 && k.shiftLabel != null) return emptyList()
+        if (k.hold in 1..3 && power) return emptyList()
+        if (k.hold == 5 && power) return emptyList()
+        if (k.isNum && sym) return emptyList()
+        if (!k.isNum && upper && k.shiftLabel != null) return emptyList()
         return k.altList
     }
 
@@ -156,45 +184,55 @@ class KeyboardView(ctx: Context) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         c.drawColor(pal.bg)
-        val ins = 2.5f * d
-        val rad = 8f * d
+        val ins = inset * d
+        val rad = 10f * d
         for (i in keys.indices) {
             val k = keys[i]
             if (k.type == T_PAD) continue
             val r = rects[i]
             val kr = RectF(r.left + ins, r.top + ins, r.right - ins, r.bottom - ins)
             val special = k.type != T_CHAR && k.type != T_SPACE
-            val shiftOn = k.type == T_SHIFT && shift != 0
+            val isShift = k.type == T_SHIFT
             fill.color = when {
                 i == pressed -> pal.press
-                shiftOn -> pal.accent
+                isShift && power -> pal.accent
                 special -> pal.special
                 else -> pal.key
             }
-            c.drawRoundRect(kr, rad, rad, fill)
-            val fg = if (shiftOn) pal.bg else pal.text
+            val rr = if (isShift || k.type == T_DEL) kr.height() / 2f else rad
+            c.drawRoundRect(kr, rr, rr, fill)
+            val fg = if (special) pal.specialFg else pal.text
             if (k.icon >= 0) {
-                val ic = if (k.type == T_SHIFT && shift != 0) Icons.SHIFT_ON else k.icon
-                Icons.draw(c, ic, kr.centerX(), kr.centerY(), minOf(kr.height(), kr.width()) * 0.27f, fg)
-                if (k.type == T_SHIFT && shift == 2) {
-                    fill.color = fg
-                    c.drawRect(kr.centerX() - 8f * d, kr.bottom - 7f * d, kr.centerX() + 8f * d, kr.bottom - 5f * d, fill)
+                if (isShift) {
+                    val col = if (power) onColor(pal.accent) else if (upper) pal.accent else fg
+                    val sz = minOf(kr.height(), kr.width()) * 0.27f
+                    Icons.draw(c, if (upper) Icons.SHIFT_ON else Icons.SHIFT, kr.centerX(), kr.centerY() - (if (lock) 2f * d else 0f), sz, col)
+                    if (lock) {
+                        fill.color = col
+                        c.drawRect(kr.centerX() - 8f * d, kr.centerY() + sz * 0.95f, kr.centerX() + 8f * d, kr.centerY() + sz * 0.95f + 2f * d, fill)
+                    }
+                } else {
+                    Icons.draw(c, k.icon, kr.centerX(), kr.centerY(), minOf(kr.height(), kr.width()) * 0.27f, fg)
                 }
             } else {
-                val lab = if (k.type == T_CHAR) k.shown(shift != 0) else k.label
+                val lab = if (k.type == T_CHAR) k.shown(upper, sym) else if (k.type == T_SPACE && power) "Clipboard" else k.label
                 tp.color = fg
                 tp.textSize = (if (k.type == T_SPACE) 13f else if (lab.length > 2) 14f else 21f) * d
                 val fm = tp.fontMetrics
                 c.drawText(lab, kr.centerX(), kr.centerY() - (fm.ascent + fm.descent) / 2, tp)
             }
             val eh = effHold(k)
-            if (eh != 0) {
+            if (eh != 0 && eh != 4) {
                 tp.textSize = 9f * d
                 tp.color = faded(pal.text)
-                c.drawText(when (eh) { 1 -> "undo"; 2 -> "copy"; 3 -> "paste"; else -> "clip" }, kr.centerX(), kr.top + 11f * d, tp)
+                c.drawText(when (eh) { 1 -> "undo"; 2 -> "copy"; 3 -> "paste"; else -> "redo" }, kr.centerX(), kr.top + 11f * d, tp)
+            } else if (eh == 4) {
+                tp.textSize = 9f * d
+                tp.color = faded(pal.text)
+                c.drawText("clip", kr.right - 12f * d, kr.top + 11f * d, tp)
             } else {
                 val h = effAlts(k).firstOrNull()
-                if (h != null && h != k.shown(shift != 0)) {
+                if (h != null && h != k.shown(upper, sym)) {
                     tp.textSize = 10f * d
                     tp.color = faded(pal.text)
                     c.drawText(h, kr.right - 8f * d, kr.top + 12f * d, tp)
@@ -218,14 +256,13 @@ class KeyboardView(ctx: Context) : View(ctx) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> begin(e, 0)
-            MotionEvent.ACTION_POINTER_DOWN -> { finish(lastX, lastY); begin(e, e.actionIndex) }
+            MotionEvent.ACTION_POINTER_DOWN -> { finish(); begin(e, e.actionIndex) }
             MotionEvent.ACTION_MOVE -> {
                 val i = e.findPointerIndex(pid)
                 if (i >= 0) move(e.getX(i), e.getY(i))
             }
-            MotionEvent.ACTION_POINTER_UP ->
-                if (e.getPointerId(e.actionIndex) == pid) finish(e.getX(e.actionIndex), e.getY(e.actionIndex))
-            MotionEvent.ACTION_UP -> if (e.getPointerId(0) == pid) finish(e.x, e.y) else reset()
+            MotionEvent.ACTION_POINTER_UP -> if (e.getPointerId(e.actionIndex) == pid) finish()
+            MotionEvent.ACTION_UP -> if (e.getPointerId(0) == pid) finish() else reset()
             MotionEvent.ACTION_CANCEL -> cancelAll()
         }
         return true
@@ -238,20 +275,21 @@ class KeyboardView(ctx: Context) : View(ctx) {
         lastX = x; lastY = y
         val ki = keyAt(x, y)
         if (ki < 0) return
-        down = ki; pressed = ki; spX = x
+        down = ki; pressed = ki; downX = x; spX = x
         consumed = false; spaceSwiped = false; swiping = false
         path.setLength(0)
         val k = keys[ki]
         buzz()
         val l = ltr(k)
         if (l != null) path.append(l)
+        if (k.type == T_SPACE) dblDrag = SystemClock.uptimeMillis() - lastSpaceUp < 320
         if (k.type == T_DEL) {
             listener?.onDelete()
             handler.postDelayed(delRun, 400)
         } else if (k.type == T_CHAR && previewOn) showPreview(ki)
-        if (k.type == T_SPACE || (k.type == T_CHAR && (effHold(k) != 0 || effAlts(k).isNotEmpty()))) {
-            handler.postDelayed(longRun, 380)
-        }
+        if (k.type == T_SPACE) handler.postDelayed(longRun, 650)
+        else if (k.type == T_SHIFT) handler.postDelayed(longRun, 450)
+        else if (k.type == T_CHAR && (effHold(k) != 0 || effAlts(k).isNotEmpty())) handler.postDelayed(longRun, 400)
         invalidate()
     }
 
@@ -262,13 +300,17 @@ class KeyboardView(ctx: Context) : View(ctx) {
         val k = keys[down]
         if (k.type == T_SPACE) {
             if (consumed) return
-            val step = 14f * d
-            if (abs(x - spX) >= step) {
+            if (!spaceSwiped) {
+                if (abs(x - downX) < 26f * d) return   // small finger drift never cancels a space
+                spaceSwiped = true
+                spX = downX
                 handler.removeCallbacks(longRun)
+            }
+            val step = 14f * d
+            while (abs(x - spX) >= step) {
                 val dir = if (x > spX) 1 else -1
                 spX += dir * step
-                spaceSwiped = true
-                listener?.onCursor(dir)
+                listener?.onCursor(dir, dblDrag)
             }
             return
         }
@@ -302,6 +344,10 @@ class KeyboardView(ctx: Context) : View(ctx) {
             consumed = true
             buzz()
             listener?.onSpaceHold()
+        } else if (k.type == T_SHIFT) {
+            consumed = true
+            buzz()
+            listener?.onShiftHold()
         } else if (eh != 0) {
             consumed = true
             hidePreview()
@@ -313,7 +359,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         }
     }
 
-    private fun finish(x: Float, y: Float) {
+    private fun finish() {
         handler.removeCallbacks(longRun)
         handler.removeCallbacks(delRun)
         hidePreview()
@@ -325,11 +371,14 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 if (t != null) listener?.onAlt(t)
             } else if (!consumed) {
                 when (k.type) {
-                    T_SPACE -> if (!spaceSwiped) listener?.onKey(k, " ")
+                    T_SPACE -> if (!spaceSwiped) {
+                        lastSpaceUp = SystemClock.uptimeMillis()
+                        listener?.onKey(k, " ")
+                    }
                     T_CHAR -> if (swiping && swipeOn && path.length >= 3) listener?.onSwipe(path.toString())
                     else {
                         val kk = if (pressed >= 0) keys[pressed] else k
-                        listener?.onKey(kk, kk.shown(shift != 0))
+                        listener?.onKey(kk, kk.shown(upper, sym))
                     }
                     T_DEL -> {}
                     else -> listener?.onAction(k)
@@ -368,14 +417,15 @@ class KeyboardView(ctx: Context) : View(ctx) {
             g.shape = GradientDrawable.OVAL
             g.setColor(pal.accent)
             it.background = g
-            it.setTextColor(pal.bg)
+            it.setTextColor(onColor(pal.accent))
         }
         altSel = i
     }
 
     private fun showAlts(ki: Int) {
         hidePreview()
-        val items = effAlts(keys[ki]).map { if (shift != 0) it.uppercase() else it }
+        val k = keys[ki]
+        val items = effAlts(k).map { if (upper && !k.isNum) it.uppercase() else it }
         if (items.isEmpty()) return
         altItems = items
         val n = items.size
@@ -441,7 +491,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         val tv = pvText ?: TextView(context).also { it.gravity = Gravity.CENTER; it.textSize = 26f; pvText = it }
         tv.setTextColor(pal.text)
         tv.background = pill(pal.pop, h / 2f)
-        tv.text = k.shown(shift != 0)
+        tv.text = k.shown(upper, sym)
         val loc = IntArray(2)
         getLocationInWindow(loc)
         val maxX = maxOf(0, resources.displayMetrics.widthPixels - w)

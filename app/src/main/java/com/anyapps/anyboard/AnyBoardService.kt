@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -26,11 +28,13 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.text.TextUtils
+import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputContentInfo
@@ -58,14 +62,19 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var bar: LinearLayout? = null
     private var mode = 0
     private var page = 0
-    private var shift = 0
-    private var lastShift = 0L
+
+    // Shift model: lock = continuous caps, autoUp = capital for the next key (line start / after a period),
+    // tapState = Shift was tapped on purpose (1 = to upper, 2 = to lower). Only a tap gives z x c v y powers.
+    private var lock = false
+    private var autoUp = false
+    private var tapState = 0
+
     private val buf = StringBuilder()
-    private var sugg: List<String> = emptyList()
+    private var sugg: List<String> = emptyList()   // exactly 3 slots (left, MIDDLE = best guess, right) or empty
     private var swipeBest: String? = null
     private var suggestOk = true
     private val clips = ArrayList<Clip>()
-    private var viewMode = 0 // 0 keys, 1 clipboard, 2 menu, 3 text editing, 4 resize, 5 voice
+    private var viewMode = 0 // 0 keys, 1 clipboard, 2 menu, 3 text editing, 4 resize, 5 voice, 7 emoji
     private var selMode = false
     private var selAnchor = -1
     private var selA = 0
@@ -73,6 +82,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var forceNum = false
     private var kmTab = 0
     private var kmTouched = false
+    private var emoTab = 0
+    private var kmPop: PopupWindow? = null
     private var chipUsedTs = 0L
     private var chipShotUsed: String? = null
     private var shotAt = 0L
@@ -105,7 +116,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private val ICON = mapOf(
         "edit" to Icons.IBEAM, "clip" to Icons.CLIP, "float" to Icons.FLOAT, "voice" to Icons.MIC,
-        "onehand" to Icons.ONEHAND, "theme" to Icons.PALETTE, "resize" to Icons.RESIZE, "keymap" to Icons.KBD, "settings" to Icons.GEAR
+        "onehand" to Icons.ONEHAND, "theme" to Icons.PALETTE, "resize" to Icons.RESIZE, "emoji" to Icons.SMILE,
+        "keymap" to Icons.KBD, "settings" to Icons.GEAR
     )
 
     // ================================================================ lifecycle
@@ -116,14 +128,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         dict = Dict.get(this)
         dict.onSaved = { scheduleBackup() }
         mode = prefs.i("mode", 0)
+        Backup.restoreOnce(this)
         loadClips()
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.addPrimaryClipChangedListener {
             try {
-                if (cm.primaryClipDescription?.hasMimeType("text/*") == true) {
-                    val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
-                    if (t != null) { addClip(t); chipUsedTs = 0L; refreshBar() }
-                }
+                syncClipboard()
+                chipUsedTs = 0L
+                refreshBar()
             } catch (e: Exception) {
             }
         }
@@ -148,10 +160,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         viewMode = 0
         selMode = false
         selAnchor = -1
-        shift = 0
+        lock = false
+        tapState = 0
+        autoUp = false
         selA = info.initialSelStart
         selB = info.initialSelEnd
         loadClips()
+        syncClipboard()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val v = info.inputType and InputType.TYPE_MASK_VARIATION
         suggestOk = cls == InputType.TYPE_CLASS_TEXT &&
@@ -187,6 +202,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     override fun onWindowHidden() {
         super.onWindowHidden()
         menu?.dismiss()
+        kmPop?.dismiss()
+        kmPop = null
     }
 
     override fun onUpdateSelection(
@@ -220,17 +237,53 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    // ================================================================ view building
-    private fun makePal(): Pal {
-        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        return if (night && prefs.amoled)
-            Pal(0xFF000000.toInt(), 0xFF1B1B1B.toInt(), 0xFF0E0E0E.toInt(), 0xFFEDEDED.toInt(), 0xFF8AB4F8.toInt(), 0xFF3A3A3A.toInt(), 0xFF2A2A2A.toInt())
-        else if (night)
-            Pal(0xFF202124.toInt(), 0xFF3C4043.toInt(), 0xFF2D2F31.toInt(), 0xFFE8EAED.toInt(), 0xFF8AB4F8.toInt(), 0xFF5F6368.toInt(), 0xFF4A4D51.toInt())
-        else
-            Pal(0xFFECEFF1.toInt(), 0xFFFFFFFF.toInt(), 0xFFD5DAE0.toInt(), 0xFF202124.toInt(), 0xFF1A73E8.toInt(), 0xFFC8CDD3.toInt(), 0xFFF5F5F5.toInt())
+    // ================================================================ colours (phone theme + special key contrast)
+    private fun sys(id: Int, fb: Int): Int =
+        if (Build.VERSION.SDK_INT >= 31) try { getColor(id) } catch (e: Exception) { fb } else fb
+
+    private fun mix(a: Int, b: Int, t: Float): Int {
+        fun ch(x: Int, y: Int) = (x + (y - x) * t).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (ch(Color.red(a), Color.red(b)) shl 16) or (ch(Color.green(a), Color.green(b)) shl 8) or ch(Color.blue(a), Color.blue(b))
     }
 
+    private fun makePal(): Pal {
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val lvl = prefs.i("contrast", 1).coerceIn(0, 2)
+        val white = 0xFFFFFFFF.toInt()
+        val black = 0xFF000000.toInt()
+        val bg: Int
+        val key: Int
+        val text: Int
+        val accent: Int
+        val press: Int
+        val pop: Int
+        val spec: Int
+        if (night && prefs.amoled) {
+            bg = black; key = 0xFF1B1B1B.toInt(); text = 0xFFEDEDED.toInt()
+            accent = sys(android.R.color.system_accent1_200, 0xFF8AB4F8.toInt())
+            press = 0xFF3A3A3A.toInt(); pop = 0xFF2A2A2A.toInt()
+            spec = mix(sys(android.R.color.system_accent1_900, 0xFF0D2A57.toInt()), black, floatArrayOf(0.2f, 0.55f, 0.8f)[lvl])
+        } else if (night) {
+            bg = sys(android.R.color.system_neutral1_900, 0xFF202124.toInt())
+            key = sys(android.R.color.system_neutral1_800, 0xFF3C4043.toInt())
+            text = sys(android.R.color.system_neutral1_100, 0xFFE8EAED.toInt())
+            accent = sys(android.R.color.system_accent1_200, 0xFF8AB4F8.toInt())
+            press = sys(android.R.color.system_neutral1_600, 0xFF5F6368.toInt())
+            pop = sys(android.R.color.system_neutral1_700, 0xFF4A4D51.toInt())
+            spec = mix(sys(android.R.color.system_accent1_900, 0xFF0D2A57.toInt()), black, floatArrayOf(0f, 0.45f, 0.75f)[lvl])
+        } else {
+            bg = sys(android.R.color.system_neutral1_100, 0xFFECEFF1.toInt())
+            key = sys(android.R.color.system_neutral1_10, white)
+            text = sys(android.R.color.system_neutral1_900, 0xFF202124.toInt())
+            accent = sys(android.R.color.system_accent1_600, 0xFF1A73E8.toInt())
+            press = sys(android.R.color.system_neutral1_200, 0xFFC8CDD3.toInt())
+            pop = sys(android.R.color.system_neutral1_0, 0xFFF5F5F5.toInt())
+            spec = mix(sys(android.R.color.system_accent1_700, 0xFF1558B0.toInt()), white, floatArrayOf(0.65f, 0.35f, 0f)[lvl])
+        }
+        return Pal(bg, key, spec, onColor(spec), text, accent, press, pop)
+    }
+
+    // ================================================================ view building
     private fun numRowOn() = prefs.numRow || forceNum
 
     private fun rowsCount() = if (numRowOn()) 5 else 4
@@ -260,6 +313,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         k.previewOn = prefs.preview
         k.vibrateOn = prefs.vibrate
         k.soundOn = prefs.sound
+        k.inset = floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", 1).coerceIn(0, 2)]
         kv = k
         val b = LinearLayout(this)
         b.orientation = LinearLayout.HORIZONTAL
@@ -274,7 +328,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         panel = pn
         pn.addView(b, ll(-1, dp(44)))
         pn.addView(bd, ll(-1, if (floating) floatH() else bodyHeight()))
-        if (floating) pn.addView(floatBar(), ll(-1, dp(30)))
+        if (floating) pn.addView(floatBar(), ll(-1, dp(22)))
+        else pn.addView(View(this), ll(-1, dp(14)))   // a little room under the last row so the nav keys are not hit by mistake
+        val radius = dp(if (floating) 18 else 14).toFloat()
+        pn.clipToOutline = true
+        pn.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) {
+                if (floating) o.setRoundRect(0, 0, v.width, v.height, radius)
+                else o.setRoundRect(0, 0, v.width, v.height + radius.toInt(), radius)
+            }
+        }
+        if (floating) pn.elevation = dp(8).toFloat()
         val r = FrameLayout(this)
         root = r
         if (floating) {
@@ -299,36 +363,20 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return r
     }
 
-    // ---- floating mode chrome
+    // ---- floating mode: a thin bar under the keys. Corners resize, the middle drags. Nothing else.
     private fun floatBar(): View {
         val h = LinearLayout(this)
         h.orientation = LinearLayout.HORIZONTAL
-        h.setBackgroundColor(pal.special)
-        h.gravity = Gravity.CENTER_VERTICAL
-        val c = (pal.text and 0x00FFFFFF) or 0x88000000.toInt()
+        h.setBackgroundColor(pal.bg)
+        val c = (pal.text and 0x00FFFFFF) or 0x66000000.toInt()
         val l = CornerView(this, true, c)
         val r = CornerView(this, false, c)
-        val name = TextView(this)
-        name.text = "AnyBoard"
-        name.setTextColor(pal.text)
-        name.textSize = 12f
-        name.setTypeface(name.typeface, android.graphics.Typeface.BOLD)
-        name.setPadding(dp(8), 0, dp(6), 0)
-        name.gravity = Gravity.CENTER_VERTICAL
-        val grip = TextView(this)
-        grip.text = "≡"
-        grip.setTextColor(pal.text)
-        grip.gravity = Gravity.CENTER
-        grip.textSize = 20f
-        val x = IconView(this, Icons.CLOSE, pal.text, 0, 0.28f)
-        h.addView(l, ll(dp(30), -1))
-        h.addView(name, ll(-2, -1))
-        h.addView(grip, ll(0, -1, 1f))
-        h.addView(x, ll(dp(40), -1))
-        h.addView(r, ll(dp(30), -1))
-        x.setOnClickListener { prefs.put("float", false); setInputView(build()) }
+        val mid = View(this)
+        h.addView(l, ll(dp(34), -1))
+        h.addView(mid, ll(0, -1, 1f))
+        h.addView(r, ll(dp(34), -1))
         var sx = 0f; var sy = 0f; var ox = 0; var oy = 0
-        val drag = View.OnTouchListener { _, e ->
+        mid.setOnTouchListener { _, e ->
             val pn = panel
             if (pn != null) {
                 val lp = pn.layoutParams as FrameLayout.LayoutParams
@@ -344,8 +392,6 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }
             true
         }
-        grip.setOnTouchListener(drag)
-        name.setOnTouchListener(drag)
         attachResize(l, true)
         attachResize(r, false)
         return h
@@ -414,79 +460,130 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             3 -> editView()
             4 -> resizeView()
             5 -> voiceView()
-            6 -> keymapView()
+            7 -> emojiView()
             else -> k
         }
         bd.addView(v, FrameLayout.LayoutParams(-1, -1))
+        refreshBar()
     }
 
     private fun applyLayout() {
         val k = kv ?: return
         k.swipeOn = prefs.swipe && mode == Layouts.EN && page == 0
-        k.shift = if (page == 0) shift else 0
         k.setRows(Layouts.build(mode, page, numRowOn()))
+        syncShift()
     }
 
-    // ================================================================ toolbar / suggestions bar
+    // ================================================================ shift
+    private fun upper(): Boolean = when (tapState) { 1 -> true; 2 -> false; else -> lock || autoUp }
+
+    private fun syncShift() {
+        val k = kv ?: return
+        k.upper = upper()
+        k.power = tapState != 0 && page == 0
+        k.lock = lock
+        k.sym = tapState == 1 && page == 0
+        k.invalidate()
+    }
+
+    override fun onShiftHold() {
+        lock = !lock
+        tapState = 0
+        syncShift()
+    }
+
+    // Shift goes down at the start of a field, on a new line, and after ". " / "! " / "? "
+    private fun wantCaps(): Boolean {
+        val ic = currentInputConnection ?: return false
+        if (!suggestOk) {
+            val ei = currentInputEditorInfo ?: return false
+            return ic.getCursorCapsMode(ei.inputType) != 0
+        }
+        val b = ic.getTextBeforeCursor(40, 0)?.toString() ?: return false
+        var i = b.length
+        while (i > 0 && b[i - 1] == ' ') i--
+        if (i == 0) return true
+        val c = b[i - 1]
+        if (c == '\n') return true
+        return i < b.length && (c == '.' || c == '!' || c == '?' || c == '।')
+    }
+
+    private fun autoCaps() {
+        autoUp = if (mode != Layouts.EN || page != 0) false else wantCaps()
+        syncShift()
+    }
+
+    // ================================================================ toolbar / suggestion bar
+    private fun freshText(): Clip? {
+        val now = System.currentTimeMillis()
+        return clips.firstOrNull { it.kind == 0 && now - it.ts <= 900000L && it.ts != chipUsedTs }   // 15 minutes
+    }
+
+    private fun freshShot(): String? {
+        if (!hasMediaPerm()) return null
+        val now = SystemClock.uptimeMillis()
+        if (now - shotAt > 20000L) { shotAt = now; shotUri = recentShots(15, 1).firstOrNull() }
+        val u = shotUri
+        return if (u != null && u != chipShotUsed) u else null
+    }
+
     private fun runOpt(id: String) {
         when (id) {
-            "edit" -> { viewMode = 3; renderBody() }
+            "edit" -> { selMode = false; selAnchor = -1; viewMode = 3; renderBody() }
             "clip" -> { viewMode = 1; renderBody() }
             "float" -> toggleFloat()
             "voice" -> startVoice()
             "onehand" -> cycleOne()
             "theme" -> { prefs.put("amoled", !prefs.amoled); setInputView(build()) }
             "resize" -> { viewMode = 4; renderBody() }
-            "keymap" -> { viewMode = 6; renderBody() }
+            "emoji" -> { viewMode = 7; renderBody() }
+            "keymap" -> showKeymap()
             "settings" -> openSettings()
         }
     }
 
-    private fun freshText(): Clip? {
-        val now = System.currentTimeMillis()
-        return clips.firstOrNull { it.kind == 0 && now - it.ts <= 3600000L && it.ts != chipUsedTs }
-    }
-
-    private fun freshShot(): String? {
-        if (!hasMediaPerm()) return null
-        val now = SystemClock.uptimeMillis()
-        if (now - shotAt > 20000L) { shotAt = now; shotUri = recentShots(1, 1).firstOrNull() }
-        val u = shotUri
-        return if (u != null && u != chipShotUsed) u else null
-    }
-
+    // The bar shows ONE of: suggestions (middle = best guess) / clipboard chips / tool icons. Never mixed.
     private fun refreshBar() {
         val b = bar ?: return
         b.removeAllViews()
         val menuBtn = IconView(this, Icons.GRID, pal.text, 0, 0.26f)
         menuBtn.setOnClickListener { viewMode = if (viewMode == 2) 0 else 2; renderBody() }
         b.addView(menuBtn, ll(dp(52), -1))
-        if (prefs.suggest && sugg.isNotEmpty()) {
-            sugg.take(3).forEach { s ->
+        if (prefs.suggest && sugg.size == 3 && viewMode == 0) {
+            sugg.forEachIndexed { i, s ->
                 val tv = TextView(this)
                 tv.text = s
                 tv.setTextColor(pal.text)
                 tv.textSize = 16f
                 tv.gravity = Gravity.CENTER
                 tv.setSingleLine()
-                tv.setOnClickListener { pick(s) }
+                if (i == 1) tv.setTypeface(tv.typeface, android.graphics.Typeface.BOLD)
+                if (s.isNotEmpty()) {
+                    tv.setOnClickListener { pick(s) }
+                    tv.setOnLongClickListener {
+                        if (dict.forget(s)) { toast("Forgot \"$s\""); sugg = emptyList(); refreshSugg() }
+                        true
+                    }
+                }
                 b.addView(tv, ll(0, -1, 1f))
             }
-        } else {
-            var chips = 0
+            return
+        }
+        var chips = 0
+        if (viewMode == 0) {
             val ct = freshText()
             if (ct != null) {
                 val tv = TextView(this)
                 val one = ct.data.replace('\n', ' ')
-                tv.text = if (one.length > 14) one.take(14) + "…" else one
+                tv.text = if (one.length > 16) one.take(16) + "…" else one
                 tv.textSize = 13f
                 tv.setTextColor(pal.text)
                 tv.gravity = Gravity.CENTER
                 tv.setSingleLine()
                 tv.background = rr(pal.key, 16f)
-                tv.setPadding(dp(8), 0, dp(8), 0)
+                tv.setPadding(dp(10), 0, dp(10), 0)
                 tv.setOnClickListener { chipUsedTs = ct.ts; typeRaw(ct.data); refreshBar() }
-                val lp = ll(0, -1, 1.4f)
+                val lp = ll(0, -1, 1f)
                 lp.setMargins(dp(3), dp(6), dp(3), dp(6))
                 b.addView(tv, lp)
                 chips++
@@ -499,18 +596,19 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 iv.setPadding(dp(2), dp(2), dp(2), dp(2))
                 loadThumb(su, false, iv)
                 iv.setOnClickListener { chipShotUsed = su; insertImage(su, false); refreshBar() }
-                val lp = ll(dp(52), -1)
+                val lp = ll(dp(56), -1)
                 lp.setMargins(dp(3), dp(4), dp(3), dp(4))
                 b.addView(iv, lp)
                 chips++
             }
-            val w = if (chips == 0) 1f else 0.55f
+        }
+        if (chips == 0) {
             OPTS.forEach { (id, _) ->
                 if (prefs.opt("tb", id) && !(id == "resize" && prefs.floating)) {
                     val voice = id == "voice"
                     val v = IconView(this, ICON[id] ?: Icons.GRID, pal.text, if (voice) pal.key else 0, if (voice) 0.3f else 0.27f)
                     v.setOnClickListener { runOpt(id) }
-                    b.addView(v, ll(0, -1, w))
+                    b.addView(v, ll(0, -1, 1f))
                 }
             }
         }
@@ -537,12 +635,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         mode = m
         prefs.put("mode", m)
         page = 0
-        shift = 0
+        lock = false
+        tapState = 0
         applyLayout()
         autoCaps()
         refreshSugg()
     }
 
+    // space hold: only the three keyboards
     override fun onSpaceHold() {
         val k = kv ?: return
         menu?.dismiss()
@@ -562,7 +662,6 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         item("English", mode == 0) { setMode(0) }
         item("বাংলা · অভ্র (Avro)", mode == 2) { setMode(2) }
         item("বাংলা · বিজয় (Bijoy)", mode == 1) { setMode(1) }
-        item("Clipboard", false) { viewMode = 1; renderBody() }
         val w = dp(250)
         col.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
         val h = col.measuredHeight
@@ -575,13 +674,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         menu = p
     }
 
-    // ================================================================ panels (menu, edit, resize, clipboard, voice)
+    // ================================================================ panels
     private fun header(title: String, right: View? = null): LinearLayout {
         val h = LinearLayout(this)
         h.orientation = LinearLayout.HORIZONTAL
         h.gravity = Gravity.CENTER_VERTICAL
         val back = IconView(this, Icons.BACK, pal.text, 0, 0.3f)
-        back.setOnClickListener { stopListening(); viewMode = 0; renderBody() }
+        back.setOnClickListener { stopListening(); selMode = false; selAnchor = -1; viewMode = 0; renderBody() }
         h.addView(back, ll(dp(52), dp(44)))
         val t = TextView(this)
         t.text = title
@@ -597,15 +696,20 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return l
     }
 
+    private val SHORT = mapOf(
+        "edit" to "Edit", "clip" to "Clipboard", "float" to "Floating", "voice" to "Voice", "onehand" to "One-hand",
+        "theme" to "Theme", "resize" to "Resize", "emoji" to "Emoji", "keymap" to "Key map", "settings" to "Settings"
+    )
+
     private fun iconTile(icon: Int, label: String, bg: Int = pal.key, tint: Int = pal.text): LinearLayout {
         val t = LinearLayout(this)
         t.orientation = LinearLayout.VERTICAL
         t.gravity = Gravity.CENTER
         t.background = rr(bg)
-        t.addView(IconView(this, icon, tint, 0, 0.3f), ll(dp(40), dp(30)))
+        t.addView(IconView(this, icon, tint, 0, 0.3f), ll(dp(34), dp(26)))
         val tv = TextView(this)
         tv.text = label
-        tv.textSize = 11f
+        tv.textSize = 10.5f
         tv.setTextColor(tint)
         tv.gravity = Gravity.CENTER
         tv.setSingleLine()
@@ -623,10 +727,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return v
     }
 
-    private fun iconOnly(icon: Int, bg: Int = pal.key): FrameLayout {
+    private fun iconOnly(icon: Int, bg: Int = pal.key, tint: Int = pal.text): FrameLayout {
         val f = FrameLayout(this)
         f.background = rr(bg)
-        f.addView(IconView(this, icon, pal.text, 0, 0.26f), FrameLayout.LayoutParams(-1, -1))
+        f.addView(IconView(this, icon, tint, 0, 0.26f), FrameLayout.LayoutParams(-1, -1))
         return f
     }
 
@@ -644,19 +748,33 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    // one step on press; hold for the long jump
+    private fun arrowTile(icon: Int, code: Int, jump: () -> Unit): FrameLayout {
+        val f = iconOnly(icon)
+        val r = Runnable { jump() }
+        f.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { flushAvro(); sendKey(code, if (selMode) KeyEvent.META_SHIFT_ON else 0); rh.postDelayed(r, 450) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rh.removeCallbacks(r)
+            }
+            true
+        }
+        return f
+    }
+
     private fun menuView(): View {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setBackgroundColor(pal.bg)
         col.addView(header("Menu"), ll(-1, dp(44)))
         val tiles = ArrayList<View>()
-        OPTS.forEach { (id, name) ->
+        OPTS.forEach { (id, _) ->
             if (!prefs.opt("mn", id) || (id == "resize" && prefs.floating)) return@forEach
             val label = when (id) {
-                "onehand" -> "One-handed: " + listOf("off", "left", "right")[prefs.oneHand]
+                "onehand" -> "One-hand: " + listOf("off", "left", "right")[prefs.oneHand]
                 "theme" -> if (prefs.amoled) "AMOLED: on" else "AMOLED: off"
                 "float" -> if (prefs.floating) "Floating: on" else "Floating: off"
-                else -> name
+                else -> SHORT[id] ?: id
             }
             val t = iconTile(ICON[id] ?: Icons.GRID, label)
             t.setOnClickListener { runOpt(id) }
@@ -666,9 +784,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         while (i < tiles.size) {
             val r = LinearLayout(this)
             r.orientation = LinearLayout.HORIZONTAL
-            for (j in i until minOf(i + 3, tiles.size)) r.addView(tiles[j], mgn(ll(0, -1, 1f)))
-            col.addView(r, ll(-1, 0, 1f))
-            i += 3
+            for (j in i until minOf(i + 4, tiles.size)) r.addView(tiles[j], mgn(ll(0, -1, 1f)))
+            col.addView(r, ll(-1, dp(64)))
+            i += 4
         }
         return col
     }
@@ -689,15 +807,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         r.orientation = LinearLayout.HORIZONTAL
         val a = textTile("Shorter"); a.setOnClickListener { step(-5) }
         val b = textTile("Taller"); b.setOnClickListener { step(5) }
-        val c = textTile("Done", pal.accent, pal.bg); c.setOnClickListener { viewMode = 0; renderBody() }
+        val c = textTile("Done", pal.accent, onColor(pal.accent)); c.setOnClickListener { viewMode = 0; renderBody() }
         r.addView(a, mgn(ll(0, -1, 1f))); r.addView(b, mgn(ll(0, -1, 1f))); r.addView(c, mgn(ll(0, -1, 1f)))
         col.addView(r, ll(-1, 0, 1f))
         return col
     }
 
     // ---- text editing panel
-    private fun meta() = if (selMode) KeyEvent.META_SHIFT_ON else 0
-
     private fun sendKey(code: Int, meta: Int = 0) {
         val ic = currentInputConnection ?: return
         val t = SystemClock.uptimeMillis()
@@ -736,14 +852,19 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         col.orientation = LinearLayout.VERTICAL
         col.setBackgroundColor(pal.bg)
         col.addView(header("Text editing"), ll(-1, dp(44)))
-        fun mv(code: Int) { flushAvro(); sendKey(code, meta()) }
+        val tip = TextView(this)
+        tip.text = "Hold an arrow to jump:  ← line start   → line end   ↑ text start   ↓ text end"
+        tip.textSize = 11f
+        tip.setTextColor(pal.text)
+        tip.setPadding(dp(14), 0, dp(14), dp(2))
+        col.addView(tip, ll(-1, -2))
         fun ctx(id: Int) { flushAvro(); currentInputConnection?.performContextMenuAction(id) }
 
-        val left = iconOnly(Icons.LEFT); rep(left) { mv(KeyEvent.KEYCODE_DPAD_LEFT) }
-        val right = iconOnly(Icons.RIGHT); rep(right) { mv(KeyEvent.KEYCODE_DPAD_RIGHT) }
-        val up = iconOnly(Icons.UP); rep(up) { mv(KeyEvent.KEYCODE_DPAD_UP) }
-        val down = iconOnly(Icons.DOWN); rep(down) { mv(KeyEvent.KEYCODE_DPAD_DOWN) }
-        val sel = if (selMode) textTile("Select", pal.accent, pal.bg) else textTile("Select")
+        val left = arrowTile(Icons.LEFT, KeyEvent.KEYCODE_DPAD_LEFT) { moveTo(lineStart()) }
+        val right = arrowTile(Icons.RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT) { moveTo(lineEnd()) }
+        val up = arrowTile(Icons.UP, KeyEvent.KEYCODE_DPAD_UP) { moveTo(0) }
+        val down = arrowTile(Icons.DOWN, KeyEvent.KEYCODE_DPAD_DOWN) { moveTo(docEnd()) }
+        val sel = if (selMode) textTile("Select", pal.accent, onColor(pal.accent)) else textTile("Select")
         sel.setOnClickListener {
             selMode = !selMode
             selAnchor = if (selMode) minOf(selA, selB) else -1
@@ -752,33 +873,174 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val mid = LinearLayout(this)
         mid.orientation = LinearLayout.VERTICAL
         mid.addView(up, mgn(ll(-1, 0, 1f))); mid.addView(sel, mgn(ll(-1, 0, 1f))); mid.addView(down, mgn(ll(-1, 0, 1f)))
-        val acts = LinearLayout(this)
-        acts.orientation = LinearLayout.VERTICAL
-        val sa = textTile("Select all", pal.special); sa.setOnClickListener { ctx(android.R.id.selectAll) }
-        val cp = textTile("Copy", pal.special); cp.setOnClickListener { ctx(android.R.id.copy) }
-        val ps = textTile("Paste", pal.special); ps.setOnClickListener { ctx(android.R.id.paste) }
-        acts.addView(sa, mgn(ll(-1, 0, 1f))); acts.addView(cp, mgn(ll(-1, 0, 1f))); acts.addView(ps, mgn(ll(-1, 0, 1f)))
+
+        val ra = LinearLayout(this)
+        ra.orientation = LinearLayout.VERTICAL
+        fun line(vararg v: Pair<View, Float>) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            v.forEach { r.addView(it.first, mgn(ll(0, -1, it.second))) }
+            ra.addView(r, ll(-1, 0, 1f))
+        }
+        val sa = textTile("Select all", pal.special, pal.specialFg); sa.setOnClickListener { ctx(android.R.id.selectAll) }
+        val cp = textTile("Copy", pal.special, pal.specialFg); cp.setOnClickListener { ctx(android.R.id.copy) }
+        val ct = textTile("Cut", pal.special, pal.specialFg); ct.setOnClickListener { ctx(android.R.id.cut) }
+        val ps = textTile("Paste", pal.special, pal.specialFg); ps.setOnClickListener { ctx(android.R.id.paste) }
+        val bk = iconOnly(Icons.DEL, pal.special, pal.specialFg); rep(bk) { onDelete() }
+        line(Pair(sa, 1f), Pair(bk, 0.55f))
+        line(Pair(cp, 1f), Pair(ct, 1f))
+        line(Pair(ps, 1f))
+
         val main = LinearLayout(this)
         main.orientation = LinearLayout.HORIZONTAL
         main.addView(left, mgn(ll(0, -1, 1f))); main.addView(mid, ll(0, -1, 1f)); main.addView(right, mgn(ll(0, -1, 1f)))
-        main.addView(acts, ll(0, -1, 1.2f))
+        main.addView(ra, ll(0, -1, 1.5f))
         col.addView(main, ll(-1, 0, 1f))
-
-        val bottom = LinearLayout(this)
-        bottom.orientation = LinearLayout.HORIZONTAL
-        val b1 = iconTile(Icons.LSTART, "Line start"); b1.setOnClickListener { moveTo(lineStart()) }
-        val b2 = iconTile(Icons.LEND, "Line end"); b2.setOnClickListener { moveTo(lineEnd()) }
-        val b3 = iconTile(Icons.TOP, "Text start"); b3.setOnClickListener { moveTo(0) }
-        val b4 = iconTile(Icons.BOTTOM, "Text end"); b4.setOnClickListener { moveTo(docEnd()) }
-        val bk = iconOnly(Icons.DEL, pal.special); rep(bk) { onDelete() }
-        bottom.addView(b1, mgn(ll(0, -1, 1f))); bottom.addView(b2, mgn(ll(0, -1, 1f)))
-        bottom.addView(b3, mgn(ll(0, -1, 1f))); bottom.addView(b4, mgn(ll(0, -1, 1f)))
-        bottom.addView(bk, mgn(ll(0, -1, 1f)))
-        col.addView(bottom, ll(-1, dp(54)))
         return col
     }
 
-    // ---- hold actions on z x c v 0
+    // ---- emoji: only common smileys and hand signs
+    private fun emojiView(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setBackgroundColor(pal.bg)
+        col.addView(header("Emoji"), ll(-1, dp(44)))
+        val tabs = LinearLayout(this)
+        tabs.orientation = LinearLayout.HORIZONTAL
+        fun tab(t: String, i: Int) {
+            val v = textTile(t, if (emoTab == i) pal.accent else pal.key, if (emoTab == i) onColor(pal.accent) else pal.text)
+            v.setOnClickListener { emoTab = i; renderBody() }
+            tabs.addView(v, mgn(ll(0, dp(38), 1f)))
+        }
+        tab("Smileys", 0)
+        tab("Hands", 1)
+        col.addView(tabs, ll(-1, -2))
+        val sv = ScrollView(this)
+        val grid = LinearLayout(this)
+        grid.orientation = LinearLayout.VERTICAL
+        sv.addView(grid)
+        val list = if (emoTab == 0) Emoji.smileys else Emoji.hands
+        var i = 0
+        while (i < list.size) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            for (j in 0 until 8) {
+                if (i + j < list.size) {
+                    val e = list[i + j]
+                    val tv = TextView(this)
+                    tv.text = e
+                    tv.textSize = 24f
+                    tv.gravity = Gravity.CENTER
+                    tv.setOnClickListener { typeRaw(e) }
+                    r.addView(tv, ll(0, dp(44), 1f))
+                } else r.addView(View(this), ll(0, dp(44), 1f))
+            }
+            grid.addView(r, ll(-1, -2))
+            i += 8
+        }
+        col.addView(sv, ll(-1, 0, 1f))
+        return col
+    }
+
+    // ---- key map: a pop-up above the keyboard (not inside it) with Avro / Bijoy tabs
+    private fun showKeymap() {
+        val old = kmPop
+        if (old != null && old.isShowing) { old.dismiss(); kmPop = null; return }
+        val k = kv ?: return
+        if (!kmTouched) kmTab = if (mode == Layouts.BIJOY) 1 else 0
+        val loc = IntArray(2)
+        k.getLocationInWindow(loc)
+        val scr = IntArray(2)
+        k.getLocationOnScreen(scr)
+        val w = dm.widthPixels - dp(16)
+        val h = minOf((dm.heightPixels * 0.6f).toInt(), scr[1] - dp(110)).coerceAtLeast(dp(220))
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = rr(pal.bg, 16f)
+        box.setPadding(dp(4), dp(4), dp(4), dp(4))
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val title = TextView(this)
+        title.text = "Key map"
+        title.textSize = 16f
+        title.setTextColor(pal.text)
+        title.setPadding(dp(12), 0, 0, 0)
+        val close = IconView(this, Icons.CLOSE, pal.text, 0, 0.3f)
+        close.setOnClickListener { kmPop?.dismiss(); kmPop = null }
+        head.addView(title, ll(0, -2, 1f))
+        head.addView(close, ll(dp(48), dp(40)))
+        box.addView(head, ll(-1, dp(40)))
+        val tabs = LinearLayout(this)
+        tabs.orientation = LinearLayout.HORIZONTAL
+        fun tab(t: String, i: Int) {
+            val v = textTile(t, if (kmTab == i) pal.accent else pal.key, if (kmTab == i) onColor(pal.accent) else pal.text)
+            v.setOnClickListener { kmTab = i; kmTouched = true; kmPop?.dismiss(); kmPop = null; showKeymap() }
+            tabs.addView(v, mgn(ll(0, dp(38), 1f)))
+        }
+        tab("Avro (অভ্র)", 0)
+        tab("Bijoy (বিজয়)", 1)
+        box.addView(tabs, ll(-1, -2))
+        val sv = ScrollView(this)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        sv.addView(col)
+        val tip = TextView(this)
+        tip.text = if (kmTab == 0) KeyMap.avroTip else KeyMap.bijoyTip
+        tip.textSize = 12f
+        tip.setTextColor(pal.text)
+        tip.setPadding(dp(12), dp(6), dp(12), dp(2))
+        col.addView(tip)
+        fun sec(t: String) {
+            val v = TextView(this)
+            v.text = t
+            v.textSize = 13f
+            v.setTextColor(pal.accent)
+            v.setPadding(dp(12), dp(10), dp(12), dp(4))
+            col.addView(v)
+        }
+        fun row(r: KmRow) {
+            val hh = LinearLayout(this)
+            hh.orientation = LinearLayout.HORIZONTAL
+            hh.gravity = Gravity.CENTER_VERTICAL
+            hh.background = rr(pal.key, 10f)
+            val left = LinearLayout(this)
+            left.orientation = LinearLayout.VERTICAL
+            left.gravity = Gravity.CENTER
+            val g = TextView(this)
+            g.text = r.glyph
+            g.textSize = 22f
+            g.setTextColor(pal.text)
+            g.gravity = Gravity.CENTER
+            val ex = TextView(this)
+            ex.text = r.example
+            ex.textSize = 11f
+            ex.setTextColor(pal.text)
+            ex.gravity = Gravity.CENTER
+            left.addView(g, ll(-2, -2))
+            left.addView(ex, ll(-2, -2))
+            val how = TextView(this)
+            how.text = r.how
+            how.textSize = 13f
+            how.setTextColor(pal.text)
+            how.setPadding(dp(6), dp(6), dp(10), dp(6))
+            hh.addView(left, ll(dp(104), -2))
+            hh.addView(how, ll(0, -2, 1f))
+            col.addView(hh, mgn(ll(-1, -2), 3))
+        }
+        sec("Special marks and tricky letters")
+        (if (kmTab == 0) KeyMap.avroMarks else KeyMap.bijoyMarks).forEach { row(it) }
+        sec("Joint letters (যুক্তাক্ষর)")
+        (if (kmTab == 0) KeyMap.avroJoint else KeyMap.bijoyJoint).forEach { row(it) }
+        box.addView(sv, ll(-1, 0, 1f))
+        val p = PopupWindow(box, w, h)
+        p.isClippingEnabled = false
+        p.elevation = dp(8).toFloat()
+        p.showAtLocation(k, Gravity.NO_GRAVITY, dp(8), loc[1] - h - dp(50))
+        kmPop = p
+    }
+
+    // ---- hold actions on z x c v y (only after Shift was tapped) and the 0 key
     override fun onHold(action: Int) {
         swipeBest = null
         flushAvro()
@@ -788,7 +1050,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             2 -> ic.performContextMenuAction(android.R.id.copy)
             3 -> ic.performContextMenuAction(android.R.id.paste)
             4 -> { viewMode = 1; renderBody() }
+            5 -> sendKey(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
         }
+        if (action != 4) { tapState = 0; syncShift() }
         refreshSugg()
     }
 
@@ -798,23 +1062,39 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun loadClips() {
         clips.clear()
         val now = System.currentTimeMillis()
-        Store.read(prefs).forEach { if (it.pin || now - it.ts <= sixHours()) clips.add(it) }
+        Store.read(this).forEach { if (it.pin || now - it.ts <= sixHours()) clips.add(it) }
     }
 
     private fun saveClips() {
-        Store.write(prefs, clips)
+        Store.write(this, clips)
         scheduleBackup()
     }
 
+    private fun clipSig(t: String) = "${t.length}:${t.hashCode()}"
+
+    // read what is on the system clipboard right now (also catches copies the listener missed)
+    private fun syncClipboard() {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val d = cm.primaryClipDescription ?: return
+            if (!d.hasMimeType("text/*")) return
+            val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
+            if (t.isNotBlank() && prefs.s("lastclip", "") != clipSig(t)) addClip(t)
+        } catch (e: Exception) {
+        }
+    }
+
+    // no practical length limit: the whole text is always kept
     private fun addClip(t: String) {
-        if (t.isBlank() || t.length > 2000) return
+        if (t.isBlank() || t.length > 50_000_000) return
+        prefs.put("lastclip", clipSig(t))
         val old = clips.firstOrNull { it.kind == 0 && it.data == t }
         val pin = old?.pin ?: false
         if (old != null) clips.remove(old)
         clips.add(0, Clip(System.currentTimeMillis(), pin, 0, t))
         val now = System.currentTimeMillis()
         clips.removeAll { !it.pin && now - it.ts > sixHours() }
-        while (clips.count { !it.pin } > 30) {
+        while (clips.count { !it.pin } > 40) {
             val last = clips.lastOrNull { !it.pin } ?: break
             clips.remove(last)
         }
@@ -822,18 +1102,19 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun deleteClip(c: Clip) {
-        if (c.kind == 1) java.io.File(Store.pinDir(this), c.data).delete()
-        clips.remove(c)
+        clips.remove(c)   // an image pin only removes the link, the picture file itself is never touched
         saveClips()
     }
 
     private fun scheduleBackup() {
-        if (prefs.s("backup_uri", "").isEmpty()) return
+        if (!Backup.canAuto(this) && prefs.s("backup_uri", "").isEmpty()) return
         rh.removeCallbacks(backupRun)
         rh.postDelayed(backupRun, 5000)
     }
 
     private fun autoBackup() {
+        Backup.restoreOnce(this)
+        if (Backup.writeAuto(this)) return
         val u = prefs.s("backup_uri", "")
         if (u.isEmpty()) return
         try {
@@ -848,10 +1129,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun hasMediaPerm() = checkSelfPermission(mediaPerm()) == PackageManager.PERMISSION_GRANTED
 
-    private fun recentShots(hours: Int, limit: Int): List<String> {
+    private fun recentShots(minutes: Int, limit: Int): List<String> {
         val out = ArrayList<String>()
         try {
-            val since = System.currentTimeMillis() / 1000 - hours * 3600L
+            val since = System.currentTimeMillis() / 1000 - minutes * 60L
             val uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             var sel = "${MediaStore.Images.Media.DATE_ADDED} >= ? AND (${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?"
             val args = arrayListOf(since.toString(), "%screenshot%")
@@ -872,8 +1153,21 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return out
     }
 
+    private fun pathOf(uriStr: String): String? {
+        try {
+            contentResolver.query(Uri.parse(uriStr), arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val p = c.getString(0)
+                    if (!p.isNullOrEmpty()) return p
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return null
+    }
+
     private fun openSrc(src: String, isFile: Boolean): java.io.InputStream? =
-        if (isFile) java.io.FileInputStream(java.io.File(Store.pinDir(this), src)) else contentResolver.openInputStream(Uri.parse(src))
+        if (isFile) java.io.FileInputStream(java.io.File(src)) else contentResolver.openInputStream(Uri.parse(src))
 
     private fun loadThumb(src: String, isFile: Boolean, iv: ImageView) {
         val cached = thumbCache[src]
@@ -898,9 +1192,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }.start()
     }
 
+    // isFile = a pinned image (linked by file path); otherwise a screenshot uri from the gallery
     private fun insertImage(src: String, isFile: Boolean) {
         val ic = currentInputConnection
-        val uri = if (isFile) Uri.parse("content://com.anyapps.anyboard.pins/" + src) else Uri.parse(src)
+        val uri = if (isFile) Uri.parse(
+            "content://com.anyapps.anyboard.pins/" +
+                Base64.encodeToString(src.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        ) else Uri.parse(src)
         var ok = false
         try {
             if (ic != null && Build.VERSION.SDK_INT >= 25) {
@@ -920,32 +1218,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    // copy a screenshot into the app's own storage so the pin survives even if the screenshot is deleted
+    // pin a screenshot = remember the path of the picture file (nothing is copied)
     private fun pinShot(u: String) {
-        toast("Pinning…")
-        Thread {
-            try {
-                val uri = Uri.parse(u)
-                val o = BitmapFactory.Options()
-                o.inJustDecodeBounds = true
-                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
-                var s = 1
-                while (o.outWidth / s > 1600 || o.outHeight / s > 1600) s *= 2
-                val o2 = BitmapFactory.Options()
-                o2.inSampleSize = s
-                val bm = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) } ?: return@Thread
-                val name = "p" + System.currentTimeMillis() + ".jpg"
-                java.io.FileOutputStream(java.io.File(Store.pinDir(this), name)).use {
-                    bm.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, it)
-                }
-                rh.post {
-                    clips.add(0, Clip(System.currentTimeMillis(), true, 1, name))
-                    saveClips()
-                    renderBody()
-                }
-            } catch (e: Exception) {
-            }
-        }.start()
+        val path = pathOf(u)
+        if (path == null) { toast("Couldn't find that picture file"); return }
+        clips.add(0, Clip(System.currentTimeMillis(), true, 1, path))
+        saveClips()
+        renderBody()
     }
 
     // small popup menu on long-press: Paste / Pin / Delete
@@ -981,7 +1260,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         menu = p
     }
 
-    // c != null -> pinned image (data = file name); c == null -> live screenshot (uri)
+    // c != null -> pinned image (src = file path); c == null -> live screenshot (src = uri)
     private fun thumbCell(c: Clip?, src: String): View {
         val pinned = c != null
         val f = FrameLayout(this)
@@ -1015,15 +1294,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val f = LinearLayout(this)
         f.orientation = LinearLayout.HORIZONTAL
         f.background = rr(if (c.pin) pal.special else pal.key)
+        val fg = if (c.pin) pal.specialFg else pal.text
         val tv = TextView(this)
-        tv.text = c.data
+        tv.text = if (c.data.length > 400) c.data.take(400) + "…" else c.data
         tv.maxLines = 3
         tv.ellipsize = TextUtils.TruncateAt.END
         tv.textSize = 13f
-        tv.setTextColor(pal.text)
+        tv.setTextColor(fg)
         tv.setPadding(dp(10), dp(8), dp(8), dp(8))
         f.addView(tv, ll(0, -2, 1f))
-        if (c.pin) f.addView(IconView(this, Icons.PIN_ON, pal.accent, 0, 0.34f), ll(dp(30), dp(30)))
+        if (c.pin) f.addView(IconView(this, Icons.PIN_ON, fg, 0, 0.34f), ll(dp(30), dp(30)))
         val paste = { viewMode = 0; renderBody(); typeRaw(c.data) }
         f.setOnClickListener { paste() }
         f.setOnLongClickListener {
@@ -1035,6 +1315,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun clipView(): View {
         loadClips()
+        syncClipboard()
         val sv = ScrollView(this)
         sv.setBackgroundColor(pal.bg)
         val col = LinearLayout(this)
@@ -1049,7 +1330,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         col.addView(header("Clipboard", clear), ll(-1, dp(44)))
 
         val pinnedImgs = clips.filter { it.kind == 1 }
-        val live = if (hasMediaPerm()) recentShots(6, 12).filter { it !in hiddenShots } else emptyList()
+        val live = if (hasMediaPerm()) recentShots(360, 4).filter { it !in hiddenShots } else emptyList()
         if (pinnedImgs.isNotEmpty() || live.isNotEmpty()) {
             val hs = HorizontalScrollView(this)
             hs.isHorizontalScrollBarEnabled = false
@@ -1092,82 +1373,15 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return sv
     }
 
-    // ================================================================ key map (learn tricky letters)
-    private fun keymapView(): View {
-        val sv = ScrollView(this)
-        sv.setBackgroundColor(pal.bg)
-        val col = LinearLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-        sv.addView(col)
-        col.addView(header("Key map"), ll(-1, dp(44)))
-        if (kmTab == 0 && mode == Layouts.BIJOY && !kmTouched) kmTab = 1
-        val tabs = LinearLayout(this)
-        tabs.orientation = LinearLayout.HORIZONTAL
-        fun tab(t: String, i: Int) {
-            val v = textTile(t, if (kmTab == i) pal.accent else pal.key, if (kmTab == i) pal.bg else pal.text)
-            v.setOnClickListener { kmTab = i; kmTouched = true; renderBody() }
-            tabs.addView(v, mgn(ll(0, dp(38), 1f)))
-        }
-        tab("Avro (অভ্র)", 0)
-        tab("Bijoy (বিজয়)", 1)
-        col.addView(tabs, ll(-1, -2))
-        val tip = TextView(this)
-        tip.text = if (kmTab == 0) KeyMap.avroTip else KeyMap.bijoyTip
-        tip.textSize = 12f
-        tip.setTextColor(pal.text)
-        tip.setPadding(dp(12), dp(6), dp(12), dp(2))
-        col.addView(tip)
-        fun sec(t: String) {
-            val v = TextView(this)
-            v.text = t
-            v.textSize = 13f
-            v.setTextColor(pal.accent)
-            v.setPadding(dp(12), dp(10), dp(12), dp(4))
-            col.addView(v)
-        }
-        fun row(r: KmRow) {
-            val h = LinearLayout(this)
-            h.orientation = LinearLayout.HORIZONTAL
-            h.gravity = Gravity.CENTER_VERTICAL
-            h.background = rr(pal.key, 10f)
-            val left = LinearLayout(this)
-            left.orientation = LinearLayout.VERTICAL
-            left.gravity = Gravity.CENTER
-            val g = TextView(this)
-            g.text = r.glyph
-            g.textSize = 22f
-            g.setTextColor(pal.text)
-            g.gravity = Gravity.CENTER
-            val ex = TextView(this)
-            ex.text = r.example
-            ex.textSize = 11f
-            ex.setTextColor(pal.text)
-            ex.gravity = Gravity.CENTER
-            left.addView(g, ll(-2, -2))
-            left.addView(ex, ll(-2, -2))
-            val how = TextView(this)
-            how.text = r.how
-            how.textSize = 13f
-            how.setTextColor(pal.text)
-            how.setPadding(dp(6), dp(6), dp(10), dp(6))
-            h.addView(left, ll(dp(104), -2))
-            h.addView(how, ll(0, -2, 1f))
-            col.addView(h, mgn(ll(-1, -2), 3))
-        }
-        sec("Special marks and tricky letters")
-        (if (kmTab == 0) KeyMap.avroMarks else KeyMap.bijoyMarks).forEach { row(it) }
-        sec("Joint letters (যুক্তাক্ষর)")
-        (if (kmTab == 0) KeyMap.avroJoint else KeyMap.bijoyJoint).forEach { row(it) }
-        return sv
-    }
-
     private fun typeRaw(t: String) {
         flushAvro()
         currentInputConnection?.commitText(t, 1)
-        refreshSugg()
+        afterType(true)
     }
 
-    // ================================================================ voice
+    // ================================================================ voice (Google's speech service)
+    private val helpGoogle = "Still failing? Settings → Apps → Google → Permissions → Microphone → Allow. Then tap the mic."
+
     private fun startVoice() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             startActivity(Intent(this, PermActivity::class.java).putExtra("kind", "mic").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -1196,17 +1410,21 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val mid = LinearLayout(this)
         mid.orientation = LinearLayout.VERTICAL
         mid.gravity = Gravity.CENTER
-        val mic = IconView(this, Icons.MIC, pal.bg, pal.accent, 0.26f)
-        mic.setOnClickListener { if (listening) stopListening().also { setVoiceStatus("Stopped. Tap the mic to speak") } else beginListening() }
+        val mic = IconView(this, Icons.MIC, onColor(pal.accent), pal.accent, 0.26f)
+        mic.setOnClickListener { if (listening) { stopListening(); setVoiceStatus("Stopped. Tap the mic to speak") } else beginListening() }
         val st = TextView(this)
         st.text = voiceMsg
-        st.textSize = 15f
+        st.textSize = 14f
         st.setTextColor(pal.text)
         st.gravity = Gravity.CENTER
-        st.setPadding(dp(16), dp(8), dp(16), 0)
+        st.setPadding(dp(16), dp(6), dp(16), dp(4))
         voiceStatusView = st
-        mid.addView(mic, ll(dp(76), dp(76)))
+        val alt = textTile("Open Google's voice screen instead", pal.key)
+        alt.textSize = 12f
+        alt.setOnClickListener { voicePopup() }
+        mid.addView(mic, ll(dp(68), dp(68)))
         mid.addView(st, ll(-1, -2))
+        mid.addView(alt, mgn(ll(-2, dp(34)), 2))
         col.addView(mid, ll(-1, 0, 1f))
         return col
     }
@@ -1219,7 +1437,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun beginListening() {
         stopListening()
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { voicePopup(); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setVoiceStatus("This phone has no speech service.\n$helpGoogle")
+            return
+        }
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         sr = r
         r.setRecognitionListener(object : RecognitionListener {
@@ -1237,7 +1458,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 val t = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 stopListening()
                 if (!t.isNullOrEmpty()) commitVoice(t)
-                setVoiceStatus("Listening again… tap back when done")
+                setVoiceStatus("Listening again… tap the back arrow when done")
                 rh.postDelayed({ if (viewMode == 5 && !listening) beginListening() }, 350)
             }
             override fun onError(e: Int) {
@@ -1246,15 +1467,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
                         setVoiceStatus("Didn't hear anything. Tap the mic to try again")
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        setVoiceStatus("Microphone not allowed")
+                        setVoiceStatus("Error 9: microphone permission is missing.\n$helpGoogle")
                         startActivity(Intent(this@AnyBoardService, PermActivity::class.java).putExtra("kind", "mic").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
-                    12, 13 -> if (voiceOffline) { voiceOffline = false; beginListening() } else voicePopup()
+                    12, 13 -> if (voiceOffline) { voiceOffline = false; beginListening() }
+                    else setVoiceStatus("Error $e: Google's speech service doesn't have this language yet.\nOpen the Google app → Settings → Voice → Languages and add it.")
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        setVoiceStatus("Needs internet or an offline language pack. Tap the mic to retry")
+                        setVoiceStatus("Error $e: no internet and no offline pack.\nGoogle app → Settings → Voice → Offline speech recognition: download your language.")
+                    SpeechRecognizer.ERROR_AUDIO ->
+                        setVoiceStatus("Error 3: couldn't record. Another app may be using the mic.\n$helpGoogle")
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT ->
-                        setVoiceStatus("Tap the mic to try again")
-                    else -> voicePopup()
+                        setVoiceStatus("Error $e: tap the mic to try again")
+                    else -> setVoiceStatus("Error $e.\n$helpGoogle")
                 }
             }
         })
@@ -1269,11 +1493,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             listening = true
             setVoiceStatus("Starting…")
         } catch (e: Exception) {
-            voicePopup()
+            setVoiceStatus("Couldn't start: ${e.message}\n$helpGoogle")
         }
     }
 
-    // backup: Google's own "Speak now" screen
+    // manual alternative: Google's own "Speak now" screen
     private fun voicePopup() {
         stopListening()
         viewMode = 0
@@ -1319,7 +1543,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun learnPrev() {
         if (mode == Layouts.AVRO) return
         val w = wordBefore()
-        if (w.length >= 2) dict.learn(w)
+        if (w.length >= 3) dict.learn(w)
     }
 
     private fun flushAvro() {
@@ -1331,36 +1555,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun afterType(auto: Boolean) {
-        if (shift == 1) { shift = 0; kv?.shift = 0; kv?.invalidate() }
-        if (auto) autoCaps()
+        if (tapState != 0 || autoUp) { tapState = 0; autoUp = false }
+        if (auto) autoCaps() else syncShift()
         refreshSugg()
-    }
-
-    // Shift goes down at the start of a field, on a new line, and after ". " / "! " / "? "
-    private fun wantCaps(): Boolean {
-        val ic = currentInputConnection ?: return false
-        if (!suggestOk) {
-            val ei = currentInputEditorInfo ?: return false
-            return ic.getCursorCapsMode(ei.inputType) != 0
-        }
-        val b = ic.getTextBeforeCursor(40, 0)?.toString() ?: return false
-        var i = b.length
-        while (i > 0 && b[i - 1] == ' ') i--
-        if (i == 0) return true
-        val c = b[i - 1]
-        if (c == '\n') return true
-        return i < b.length && (c == '.' || c == '!' || c == '?' || c == '।')
-    }
-
-    private fun autoCaps() {
-        if (mode != Layouts.EN || page != 0 || shift == 2) return
-        val want = if (wantCaps()) 1 else 0
-        if (shift != want) { shift = want; kv?.shift = shift; kv?.invalidate() }
     }
 
     override fun onKey(k: Key, text: String) {
         swipeBest = null
-        if (k.type == T_SPACE) typeSpace() else typeText(text)
+        if (k.type == T_SPACE) {
+            // Shift tapped on purpose + space = open the clipboard
+            if (tapState != 0 && page == 0) { tapState = 0; syncShift(); viewMode = 1; renderBody() } else typeSpace()
+        } else typeText(text)
     }
 
     override fun onAlt(text: String) {
@@ -1400,13 +1605,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     override fun onAction(k: Key) {
         swipeBest = null
         when (k.type) {
-            T_SHIFT -> {
-                val now = SystemClock.uptimeMillis()
-                shift = if (shift == 0) 1 else if (shift == 1 && now - lastShift < 350) 2 else 0
-                lastShift = now
-                kv?.shift = shift
-                kv?.invalidate()
-            }
+            T_SHIFT -> { tapState = if (tapState != 0) 0 else if (upper()) 2 else 1; syncShift() }
             T_SYM -> { flushAvro(); page = 1; applyLayout(); refreshSugg() }
             T_ABC -> { page = 0; applyLayout(); refreshSugg() }
             T_PAGE -> { page = if (page == 1) 2 else 1; applyLayout() }
@@ -1447,10 +1646,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         refreshSugg()
     }
 
-    override fun onCursor(dir: Int) {
+    // space swipe moves the cursor; double-tap then drag selects. It never selects on its own.
+    override fun onCursor(dir: Int, select: Boolean) {
         flushAvro()
-        val code = if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
-        sendKey(code, if (shift != 0) KeyEvent.META_SHIFT_ON else 0)
+        sendKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT, if (select) KeyEvent.META_SHIFT_ON else 0)
         refreshSugg()
     }
 
@@ -1458,16 +1657,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         val c = dict.swipe(seq.lowercase())
         if (c.isEmpty()) return
-        val cap = shift != 0
+        val cap = upper()
         fun cs(s: String) = if (cap) s.replaceFirstChar { it.uppercase() } else s
         val w = cs(c[0])
         val b = ic.getTextBeforeCursor(1, 0)
         val pre = if (!b.isNullOrEmpty() && (b[0].isLetterOrDigit() || ".,!?;:".indexOf(b[0]) >= 0)) " " else ""
         ic.commitText("$pre$w ", 1)
         swipeBest = w
-        if (shift == 1) { shift = 0; kv?.shift = 0; kv?.invalidate() }
+        tapState = 0
+        autoUp = false
         autoCaps()
-        sugg = c.map { cs(it) }.take(3)
+        sugg = listOf(c.getOrNull(1)?.let { cs(it) } ?: "", w, c.getOrNull(2)?.let { cs(it) } ?: "")
         refreshBar()
     }
 
@@ -1476,9 +1676,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         var n: List<String> = emptyList()
         if (prefs.suggest && suggestOk && page == 0) {
             val w = if (mode == Layouts.AVRO) (if (buf.isEmpty()) "" else Avro.convert(buf.toString())) else wordBefore()
-            if (w.isNotEmpty() && w.any { it.isLetter() }) {
-                n = (listOf(w) + dict.suggest(w, mode != Layouts.EN)).take(3)
-            }
+            if (w.isNotEmpty() && w.any { it.isLetter() }) n = dict.slots(w, mode != Layouts.EN)
         }
         if (n != sugg) { sugg = n; refreshBar() }
     }
@@ -1499,6 +1697,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             ic.commitText("$s ", 1)
         }
         dict.learn(s)
+        tapState = 0
+        autoUp = false
         autoCaps()
         sugg = emptyList()
         refreshBar()

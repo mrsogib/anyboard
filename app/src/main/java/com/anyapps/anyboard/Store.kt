@@ -1,33 +1,46 @@
 package com.anyapps.anyboard
 
 import android.content.Context
+import android.util.Base64
 import java.io.File
 
-/** kind 0 = text (data = the text), kind 1 = image (data = file name in the pins folder or a screenshot uri). */
+/**
+ * kind 0 = text (data = the text, any length)
+ * kind 1 = image (data = absolute path of the image file; the app only links to it, it never copies it)
+ */
 class Clip(val ts: Long, var pin: Boolean, val kind: Int, val data: String)
 
 object Store {
-    fun pinDir(ctx: Context): File {
-        val d = File(ctx.filesDir, "pins")
-        if (!d.exists()) d.mkdirs()
-        return d
-    }
+    private fun file(ctx: Context) = File(ctx.filesDir, "clips.dat")
 
-    fun read(p: Prefs): ArrayList<Clip> {
+    fun read(ctx: Context): ArrayList<Clip> {
         val out = ArrayList<Clip>()
-        p.s("clips2", "").split('\u0001').forEach { line ->
-            val q = line.split('\u0002')
-            if (q.size == 4) {
-                val ts = q[0].toLongOrNull()
-                if (ts != null) out.add(Clip(ts, q[1] == "1", q[2].toIntOrNull() ?: 0, q[3]))
+        try {
+            val f = file(ctx)
+            if (f.exists()) f.forEachLine { line ->
+                val q = line.split('\t')
+                if (q.size == 4) {
+                    val ts = q[0].toLongOrNull()
+                    if (ts != null) {
+                        val d = String(Base64.decode(q[3], Base64.NO_WRAP), Charsets.UTF_8)
+                        out.add(Clip(ts, q[1] == "1", q[2].toIntOrNull() ?: 0, d))
+                    }
+                }
             }
+        } catch (e: Exception) {
         }
         return out
     }
 
-    fun write(p: Prefs, list: List<Clip>) {
-        p.put("clips2", list.joinToString("\u0001") {
-            "${it.ts}\u0002${if (it.pin) 1 else 0}\u0002${it.kind}\u0002${it.data.replace('\u0001', ' ').replace('\u0002', ' ')}"
-        })
+    fun write(ctx: Context, list: List<Clip>) {
+        try {
+            file(ctx).bufferedWriter(Charsets.UTF_8).use { w ->
+                list.forEach {
+                    w.write("${it.ts}\t${if (it.pin) 1 else 0}\t${it.kind}\t" + Base64.encodeToString(it.data.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+                    w.newLine()
+                }
+            }
+        } catch (e: Exception) {
+        }
     }
 }

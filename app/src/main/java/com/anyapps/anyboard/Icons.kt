@@ -35,6 +35,7 @@ object Icons {
     const val LEND = 23
     const val TOP = 24
     const val BOTTOM = 25
+    const val SMILE = 26
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
@@ -162,12 +163,21 @@ object Icons {
             LSTART -> { line(-0.75f, -0.75f, -0.75f, 0.75f); poly(false, 0.5f, -0.65f, -0.15f, 0f, 0.5f, 0.65f) }
             LEND -> { line(0.75f, -0.75f, 0.75f, 0.75f); poly(false, -0.5f, -0.65f, 0.15f, 0f, -0.5f, 0.65f) }
             TOP -> { line(-0.75f, -0.75f, 0.75f, -0.75f); poly(false, -0.65f, 0.5f, 0f, -0.15f, 0.65f, 0.5f) }
+            SMILE -> {
+                c.drawCircle(cx, cy, s * 0.9f, p)
+                fill()
+                c.drawCircle(cx - 0.32f * s, cy - 0.25f * s, s * 0.1f, p)
+                c.drawCircle(cx + 0.32f * s, cy - 0.25f * s, s * 0.1f, p)
+                stroke()
+                rf.set(cx - 0.5f * s, cy - 0.35f * s, cx + 0.5f * s, cy + 0.5f * s)
+                c.drawArc(rf, 20f, 140f, false, p)
+            }
             BOTTOM -> { line(-0.75f, 0.75f, 0.75f, 0.75f); poly(false, -0.65f, -0.5f, 0f, 0.15f, 0.65f, -0.5f) }
         }
     }
 }
 
-class IconView(ctx: Context, var id: Int, var color: Int, var bgColor: Int = 0, var scale: Float = 0.3f) : View(ctx) {
+class IconView(ctx: Context, var iconId: Int, var color: Int, var bgColor: Int = 0, var scale: Float = 0.3f) : View(ctx) {
     private val bp = Paint(Paint.ANTI_ALIAS_FLAG)
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
@@ -176,6 +186,6 @@ class IconView(ctx: Context, var id: Int, var color: Int, var bgColor: Int = 0, 
             bp.color = bgColor
             c.drawCircle(w / 2, h / 2, minOf(w, h) * 0.45f, bp)
         }
-        Icons.draw(c, id, w / 2, h / 2, minOf(w, h) * scale, color)
+        Icons.draw(c, iconId, w / 2, h / 2, minOf(w, h) * scale, color)
     }
 }
