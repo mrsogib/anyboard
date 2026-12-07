@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -25,7 +27,6 @@ class SettingsActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var s1: TextView
     private lateinit var s2: TextView
-    private lateinit var s3: TextView
     private lateinit var s4: TextView
     private lateinit var s5: TextView
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -82,7 +83,7 @@ class SettingsActivity : Activity() {
                 rb.id = 1000 + i
                 g.addView(rb)
             }
-            g.check(1000 + prefs.i(key, def))
+            g.check(1000 + prefs.i(key, def).coerceIn(0, opts.size - 1))
             g.setOnCheckedChangeListener { _, id -> prefs.put(key, id - 1000) }
             col.addView(g)
         }
@@ -99,6 +100,7 @@ class SettingsActivity : Activity() {
         btn("2. Select AnyBoard as keyboard") {
             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
+        btn("Key map: Avro and Bijoy tricky letters (যুক্তাক্ষর)") { startActivity(Intent(this, KeyMapActivity::class.java)) }
         title("Try it")
         val et = EditText(this)
         et.hint = "Type here to test"
@@ -131,14 +133,67 @@ class SettingsActivity : Activity() {
         })
         col.addView(sb)
 
-        title("Toolbar buttons (the menu button is always there)")
-        OPTS.forEach { (id, name) -> swOpt("tb", id, name) }
+        // ---- toolbar order: drag the ≡ handle up or down (up = further left in the toolbar)
+        title("Toolbar: drag ≡ to reorder (up = left). The switch shows or hides it.")
+        val orderBox = LinearLayout(this)
+        orderBox.orientation = LinearLayout.VERTICAL
+        col.addView(orderBox)
+        fun saveOrder() {
+            val ids = (0 until orderBox.childCount).map { orderBox.getChildAt(it).tag as String }
+            prefs.put("tb_order", ids.joinToString(","))
+        }
+        prefs.order().forEach { id ->
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.tag = id
+            row.setBackgroundColor(0xFFF1F3F4.toInt())
+            val handle = TextView(this)
+            handle.text = "≡"
+            handle.textSize = 28f
+            handle.setPadding(dp(14), dp(8), dp(14), dp(8))
+            val name = TextView(this)
+            name.text = OPTS.firstOrNull { it.first == id }?.second ?: id
+            name.textSize = 16f
+            val on = Switch(this)
+            on.isChecked = prefs.opt("tb", id)
+            on.setOnCheckedChangeListener { _, c -> prefs.put("tb_$id", c) }
+            row.addView(handle)
+            row.addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(on)
+            var startY = 0f
+            handle.setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { startY = e.rawY; sv.requestDisallowInterceptTouchEvent(true); row.elevation = dp(6).toFloat() }
+                    MotionEvent.ACTION_MOVE -> {
+                        var dy = e.rawY - startY
+                        val idx = orderBox.indexOfChild(row)
+                        val hh = row.height
+                        if (dy > hh * 0.6f && idx < orderBox.childCount - 1) {
+                            orderBox.removeViewAt(idx); orderBox.addView(row, idx + 1); startY += hh; dy -= hh
+                        } else if (dy < -hh * 0.6f && idx > 0) {
+                            orderBox.removeViewAt(idx); orderBox.addView(row, idx - 1); startY -= hh; dy += hh
+                        }
+                        row.translationY = dy
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        row.translationY = 0f
+                        row.elevation = 0f
+                        sv.requestDisallowInterceptTouchEvent(false)
+                        saveOrder()
+                    }
+                }
+                true
+            }
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, dp(2), 0, dp(2))
+            orderBox.addView(row, lp)
+        }
+
         title("Items inside the menu")
         OPTS.forEach { (id, name) -> swOpt("mn", id, name) }
 
         title("Permissions")
-        s3 = TextView(this); col.addView(s3)
-        btn("Allow microphone (voice typing)") { requestPerm(Manifest.permission.RECORD_AUDIO) }
         s4 = TextView(this); col.addView(s4)
         btn("Allow screenshots in clipboard") { requestPerm(mediaPerm()) }
 
@@ -189,6 +244,7 @@ class SettingsActivity : Activity() {
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun backupNow() {
+        if (!Backup.ready(this)) { toast("Still loading, try again in a moment"); return }
         if (Backup.writeAuto(this)) { toast("Backed up to AnyBoard/anyboard_backup.txt"); return }
         val u = prefs.s("backup_uri", "")
         if (u.isEmpty()) { toast("Allow file access first (or choose a backup file)"); return }
@@ -220,7 +276,6 @@ class SettingsActivity : Activity() {
     }
 
     private fun updateStatus() {
-        s3.text = if (granted(Manifest.permission.RECORD_AUDIO)) "✓ Microphone allowed" else "Microphone not allowed yet"
         s4.text = if (granted(mediaPerm())) "✓ Screenshots allowed" else "Screenshots not allowed yet"
         s5.text = when {
             Backup.canAuto(this) -> "✓ Automatic backup is on (AnyBoard/anyboard_backup.txt)"

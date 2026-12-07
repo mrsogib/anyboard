@@ -4,39 +4,32 @@ import android.content.Context
 import java.io.File
 import kotlin.math.abs
 
-/** Word source: built-in lists plus words learned from the user's typing (only after repeated use). */
+/**
+ * Word source: built-in lists plus words learned from the user's typing (only after repeated use).
+ * The big lists load on a background thread so the keyboard starts instantly; lookups are indexed so typing stays fast.
+ */
 class Dict(private val ctx: Context) {
     private val en = ArrayList<String>()
     private val bn = ArrayList<String>()
     private val bnSkel = ArrayList<String>()
     private val enSet = HashSet<String>()
     private val bnSet = HashSet<String>()
-    private val enByFirst = HashMap<Char, ArrayList<String>>()
+    private val byPrefix = HashMap<String, ArrayList<Int>>()      // first 2 letters -> word numbers (most common first)
+    private val byFirstLen = HashMap<Int, ArrayList<Int>>()       // first letter + length -> word numbers
+    private val topByFirst = HashMap<Char, ArrayList<String>>()
     private val learned = HashMap<String, Int>()
     private val typoSeen = HashMap<String, Int>()
+    private val pending = ArrayList<Pair<String, Int>>()
     private var dirty = 0
     private val minSeen = 3
+    @Volatile private var ready = false
     var onSaved: (() -> Unit)? = null
     private val file = File(ctx.filesDir, "learned.txt")
 
     init {
-        load("en_words.txt", en)
-        load("bn_words.txt", bn)
-        en.forEach { enSet.add(it); if (it.isNotEmpty()) enByFirst.getOrPut(it[0]) { ArrayList() }.add(it) }
-        bn.forEach { bnSet.add(it); bnSkel.add(skel(it)) }
-        try {
-            if (file.exists()) file.forEachLine {
-                val p = it.split('\t')
-                if (p.size == 2) learned[p[0]] = p[1].toIntOrNull() ?: 1
-            }
-        } catch (e: Exception) {
-        }
-        // clean up older junk: seen once, already known, or just a typo of a known word
-        val it = learned.entries.iterator()
-        while (it.hasNext()) {
-            val e = it.next()
-            if (e.value < 2 || inDict(e.key) || (e.value < 6 && likelyTypo(e.key))) it.remove()
-        }
+        val t = Thread { loadAll() }
+        t.priority = Thread.MIN_PRIORITY
+        t.start()
     }
 
     companion object {
@@ -44,6 +37,43 @@ class Dict(private val ctx: Context) {
         fun get(c: Context): Dict = inst ?: synchronized(this) {
             inst ?: Dict(c.applicationContext).also { inst = it }
         }
+    }
+
+    fun isReady() = ready
+
+    private fun loadAll() {
+        try {
+            load("en_words.txt", en)
+            load("bn_words.txt", bn)
+            for (i in en.indices) {
+                val w = en[i]
+                enSet.add(w)
+                if (w.length >= 2) byPrefix.getOrPut(w.substring(0, 2)) { ArrayList() }.add(i)
+                byFirstLen.getOrPut(w[0].code * 32 + minOf(w.length, 31)) { ArrayList() }.add(i)
+                val top = topByFirst.getOrPut(w[0]) { ArrayList() }
+                if (top.size < 6 && w.length > 1) top.add(w)
+            }
+            bn.forEach { bnSet.add(it); bnSkel.add(skel(it)) }
+            try {
+                if (file.exists()) file.forEachLine {
+                    val p = it.split('\t')
+                    if (p.size == 2) learned[p[0]] = p[1].toIntOrNull() ?: 1
+                }
+            } catch (e: Exception) {
+            }
+            // clean up older junk: seen once, already known, or just a typo of a known word
+            val it = learned.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (e.value < 2 || inDict(e.key) || (e.value < 6 && likelyTypo(e.key))) it.remove()
+            }
+            synchronized(pending) {
+                pending.forEach { p -> if (p.first.length >= 3 && !inDict(p.first)) learned[p.first] = maxOf(learned[p.first] ?: 0, p.second) }
+                pending.clear()
+            }
+        } catch (t: Throwable) {
+        }
+        ready = true
     }
 
     private fun load(name: String, out: ArrayList<String>) {
@@ -60,17 +90,22 @@ class Dict(private val ctx: Context) {
 
     private fun inDict(k: String) = if (isBn(k)) bnSet.contains(k) else enSet.contains(k)
 
-    // Damerau-style distance (a swap of two neighbours is one edit), stops early above max
+    // Damerau-style distance (a swap of two neighbours is one edit), stops early above max. Reuses its work arrays.
+    private val dA = IntArray(48)
+    private val dB = IntArray(48)
+    private val dC = IntArray(48)
+
     private fun dist(a: String, b: String, max: Int): Int {
-        if (abs(a.length - b.length) > max) return max + 1
         val n = a.length
         val m = b.length
-        var prev2 = IntArray(m + 1)
-        var prev = IntArray(m + 1) { it }
-        var cur = IntArray(m + 1)
+        if (abs(n - m) > max || n > 44 || m > 44) return max + 1
+        var prev2 = dA
+        var prev = dB
+        var cur = dC
+        for (j in 0..m) prev[j] = j
         for (i in 1..n) {
             cur[0] = i
-            var rowMin = cur[0]
+            var rowMin = i
             for (j in 1..m) {
                 val cost = if (a[i - 1] == b[j - 1]) 0 else 1
                 var v = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
@@ -86,8 +121,11 @@ class Dict(private val ctx: Context) {
 
     private fun likelyTypo(w: String): Boolean {
         if (w.isEmpty() || isBn(w)) return false
-        val bucket = enByFirst[w[0]] ?: return false
-        for (c in bucket) if (abs(c.length - w.length) <= 1 && dist(c, w, 1) <= 1) return true
+        val f = w[0].code * 32
+        for (len in maxOf(1, w.length - 1)..minOf(31, w.length + 1)) {
+            val b = byFirstLen[f + len] ?: continue
+            for (idx in b) if (dist(en[idx], w, 1) <= 1) return true
+        }
         return false
     }
 
@@ -114,6 +152,7 @@ class Dict(private val ctx: Context) {
         else w
 
     fun isKnown(word: String): Boolean {
+        if (!ready) return true
         if (isBn(word)) return bnSet.contains(word) || (learned[word] ?: 0) >= minSeen
         val lw = word.lowercase()
         return enSet.contains(lw) || (learned[lw] ?: 0) >= minSeen
@@ -122,7 +161,7 @@ class Dict(private val ctx: Context) {
     /** Words that start with what you typed. */
     fun suggest(word: String, bangla: Boolean, max: Int = 3): List<String> {
         val out = ArrayList<String>()
-        if (word.isEmpty()) return out
+        if (!ready || word.isEmpty()) return out
         fun add(w: String) { if (out.size < max && w != word && w !in out) out.add(w) }
         if (bangla) {
             val k = skel(word)
@@ -136,9 +175,15 @@ class Dict(private val ctx: Context) {
             val lw = word.lowercase()
             learned.entries.filter { it.value >= minSeen && !isBn(it.key) && it.key.startsWith(lw) }
                 .sortedByDescending { it.value }.forEach { add(cased(it.key, word)) }
-            for (w in en) {
-                if (out.size >= max) break
-                if (w.length > lw.length && w.startsWith(lw)) add(cased(w, word))
+            if (lw.length == 1) {
+                topByFirst[lw[0]]?.forEach { add(cased(it, word)) }
+            } else {
+                val b = byPrefix[lw.substring(0, 2)]
+                if (b != null) for (idx in b) {
+                    if (out.size >= max) break
+                    val w = en[idx]
+                    if (w.length > lw.length && w.startsWith(lw)) add(cased(w, word))
+                }
             }
         }
         return out
@@ -161,18 +206,16 @@ class Dict(private val ctx: Context) {
             }
         } else {
             val lw = word.lowercase()
-            val bucket = enByFirst[lw[0]]
-            if (bucket != null) {
-                for (i in bucket.indices) {
-                    val w = bucket[i]
-                    if (abs(w.length - lw.length) <= max) {
-                        val dd = dist(w, lw, max)
-                        if (dd in 1..max) res.add(Pair(w, dd * 100000 + i))
-                    }
+            val f = lw[0].code * 32
+            for (len in maxOf(1, lw.length - max)..minOf(31, lw.length + max)) {
+                val b = byFirstLen[f + len] ?: continue
+                for (idx in b) {
+                    val dd = dist(en[idx], lw, max)
+                    if (dd in 1..max) res.add(Pair(en[idx], dd * 100000 + idx))
                 }
             }
             learned.entries.forEach {
-                if (it.value >= minSeen && !isBn(it.key) && abs(it.key.length - lw.length) <= max) {
+                if (it.value >= minSeen && !isBn(it.key) && it.key.isNotEmpty() && it.key[0] == lw[0]) {
                     val dd = dist(it.key, lw, max)
                     if (dd in 1..max) res.add(Pair(it.key, dd * 100000 - 500))
                 }
@@ -187,7 +230,7 @@ class Dict(private val ctx: Context) {
      * Empty slots are "".
      */
     fun slots(word: String, bangla: Boolean): List<String> {
-        if (word.isEmpty()) return emptyList()
+        if (!ready || word.isEmpty()) return emptyList()
         val comp = suggest(word, bangla, 3)
         val known = isKnown(word)
         val corr = if (known || word.length < 3) emptyList() else corrections(word, bangla)
@@ -212,7 +255,7 @@ class Dict(private val ctx: Context) {
 
     /** Glide typing: seq = letters of keys the finger passed over. */
     fun swipe(seq: String, max: Int = 3): List<String> {
-        if (seq.length < 2) return emptyList()
+        if (!ready || seq.length < 2) return emptyList()
         val f = seq[0]
         val l = seq.last()
         val scored = ArrayList<Pair<String, Int>>()
@@ -234,7 +277,7 @@ class Dict(private val ctx: Context) {
      * Words that look like a typo of a known word need many more sightings.
      */
     fun learn(w: String) {
-        if (w.length < 3 || w.any { it.isDigit() }) return
+        if (!ready || w.length < 3 || w.any { it.isDigit() }) return
         val k = if (isBn(w)) w else w.lowercase()
         if (inDict(k)) return
         val c = learned[k]
@@ -249,6 +292,7 @@ class Dict(private val ctx: Context) {
 
     /** Remove a learned word (long-press it in the suggestion bar). */
     fun forget(w: String): Boolean {
+        if (!ready) return false
         val k = if (isBn(w)) w else w.lowercase()
         typoSeen.remove(k)
         val had = learned.remove(k) != null
@@ -256,15 +300,17 @@ class Dict(private val ctx: Context) {
         return had
     }
 
-    fun exportWords(): List<Pair<String, Int>> = learned.entries.map { Pair(it.key, it.value) }
+    fun exportWords(): List<Pair<String, Int>> = if (ready) learned.entries.map { Pair(it.key, it.value) } else emptyList()
 
     fun importWord(w: String, n: Int) {
+        if (!ready) { synchronized(pending) { pending.add(Pair(w, n)) }; return }
         if (w.length < 3 || inDict(w)) return
         learned[w] = maxOf(learned[w] ?: 0, n)
         dirty++
     }
 
     fun save() {
+        if (!ready) return
         dirty = 0
         try {
             file.writeText(learned.entries.joinToString("\n") { it.key + "\t" + it.value })

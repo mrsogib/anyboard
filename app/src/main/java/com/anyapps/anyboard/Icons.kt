@@ -36,6 +36,7 @@ object Icons {
     const val TOP = 24
     const val BOTTOM = 25
     const val SMILE = 26
+    const val LIST = 27
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
@@ -128,9 +129,21 @@ object Icons {
                 poly(false, -0.7f, 0.2f, -0.7f, 0.7f, -0.2f, 0.7f)
             }
             FLOAT -> {
-                rect(-0.95f, -0.8f, 0.3f, 0.25f, 0.12f)
+                rect(-1f, -0.8f, 1f, 0.35f, 0.18f)
                 fill()
-                rect(-0.3f, -0.15f, 0.95f, 0.85f, 0.12f)
+                for (r in 0..1) for (k in 0..3) c.drawCircle(cx + (-0.6f + k * 0.4f) * s, cy + (-0.5f + r * 0.3f) * s, s * 0.07f, p)
+                stroke()
+                line(-0.45f, 0.08f, 0.45f, 0.08f)
+                line(-0.8f, 0.82f, 0.8f, 0.82f)
+            }
+            LIST -> {
+                rect(-0.85f, -0.85f, 0.85f, 0.85f, 0.15f)
+                fill()
+                for (r in 0..2) {
+                    c.drawCircle(cx - 0.5f * s, cy + (-0.45f + r * 0.45f) * s, s * 0.08f, p)
+                }
+                stroke()
+                for (r in 0..2) line(-0.25f, -0.45f + r * 0.45f, 0.55f, -0.45f + r * 0.45f)
             }
             PIN, PIN_ON -> {
                 c.save()

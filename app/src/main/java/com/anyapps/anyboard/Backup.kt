@@ -21,8 +21,10 @@ object Backup {
         if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
         else ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
+    fun ready(ctx: Context) = Dict.get(ctx).isReady()
+
     fun writeAuto(ctx: Context): Boolean {
-        if (!canAuto(ctx)) return false
+        if (!canAuto(ctx) || !ready(ctx)) return false
         return try {
             val f = autoFile()
             f.parentFile?.mkdirs()

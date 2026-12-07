@@ -104,8 +104,8 @@ object Layouts {
         val rows = ArrayList<List<Key>>()
         val bn = mode != EN
         val dg = if (bn) BD else "1234567890"
-        if (numRow) rows.add(dg.mapIndexed { i, ch ->
-            Key(ch.toString(), 1f, T_CHAR, if (!bn && i < 9) NUMALT[i] else "", SHSYM[i].toString(), if (i == 9) 4 else 0)
+        if (numRow && page != 2) rows.add(dg.mapIndexed { i, ch ->
+            Key(ch.toString(), 1f, T_CHAR, if (!bn && i < 9) NUMALT[i] else "", SHSYM[i].toString())
         })
         val sp = Key(
             when (mode) {
@@ -144,21 +144,19 @@ object Layouts {
             rows.add(listOf(Key("", 1.5f, T_SHIFT, icon = Icons.SHIFT)) + low + del)
             rows.add(listOf(Key("?123", 1.5f, T_SYM), Key(",", 1f, T_CHAR, "; : ! ? ' \" -"), sp, dot, enter))
         } else {
-            val s1: List<String>
-            val s2: List<String>
-            val s3: List<String>
+            // plate 2: 10 + 10 + 7 symbols under the number row.  plate 3: no number row, 10 + 10 + 10 + 7 (same key count).
+            fun ten(s: String) = s.map { symKey(it.toString()) }
+            val dels = listOf(Key(if (page == 1) "=\\<" else "?123", 1.5f, T_PAGE))
             if (page == 1) {
-                s1 = listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/", "*")
-                s2 = listOf("\"", "'", ":", ";", "!", "?", "%", "`", "÷", "=", "×")
-                s3 = listOf("π", "√", "{", "}", "[", "]", "^", ">", "<")
+                rows.add(ten("@#$" + "_&-+()/"))
+                rows.add(ten("*\"'%`÷=×π√"))
+                rows.add(dels + "{}[]^><".map { symKey(it.toString()) } + del)
             } else {
-                s1 = listOf("~", "|", "•", "§", "∆", "£", "¢", "€", "¥", "₹", "৳")
-                s2 = listOf("°", "\\", "©", "®", "™", "✓", "±", "¿", "¡", "…", "¶")
-                s3 = listOf("«", "»", "‹", "›", "†", "‡", "★", "№", "≈")
+                rows.add(ten("~|•§∆£¢€¥₹"))
+                rows.add(ten("৳°\\©®™✓±¿¡"))
+                rows.add(ten("…¶«»‹›†‡★№"))
+                rows.add(dels + ":;!?≈≠∞".map { symKey(it.toString()) } + del)
             }
-            rows.add(s1.map { symKey(it) })
-            rows.add(s2.map { symKey(it) })
-            rows.add(listOf(Key(if (page == 1) "=\\<" else "?123", 1.5f, T_PAGE)) + s3.map { symKey(it) } + del)
             rows.add(listOf(Key("ABC", 1.5f, T_ABC), Key(","), sp, Key("."), enter))
         }
         return rows
