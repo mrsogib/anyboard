@@ -16,22 +16,26 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import kotlin.math.abs
 
 object Haptics {
-    /** strength 0..100 -> 10..40 ms and amplitude 40..255 (pulses under ~10 ms are ignored by many phones). false = no vibrator. */
-    @Suppress("DEPRECATION")
+    /**
+     * strength 0..100 -> 18..63 ms and amplitude 90..255, close to the key tap of Gboard (50 % = 40 ms, amplitude 172).
+     * Phones without amplitude control get a slightly longer pulse. false = no vibrator.
+     */
     fun pulse(v: Vibrator?, strength: Int): Boolean {
         if (v == null || !v.hasVibrator()) return false
-        val ms = 10L + strength * 30L / 100L
-        val amp = (40 + strength * 215 / 100).coerceIn(1, 255)
+        val ms = 18L + strength * 45L / 100L
+        val amp = (90 + strength * 165 / 100).coerceIn(1, 255)
         return try {
             if (Build.VERSION.SDK_INT >= 26) {
-                v.vibrate(VibrationEffect.createOneShot(ms, if (v.hasAmplitudeControl()) amp else VibrationEffect.DEFAULT_AMPLITUDE))
-            } else v.vibrate(ms)
+                if (v.hasAmplitudeControl()) v.vibrate(VibrationEffect.createOneShot(ms, amp))
+                else v.vibrate(VibrationEffect.createOneShot(ms + 12L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else v.vibrate(ms + 12L)
             true
         } catch (e: Exception) {
             false
@@ -549,6 +553,15 @@ class KeyboardView(ctx: Context) : View(ctx) {
 }
 
 /** Resize grip for a bottom corner of the floating keyboard: three short diagonal lines. */
+/** Reports where a touch starts (screen position) before the children see it. */
+class GateLayout(ctx: Context) : FrameLayout(ctx) {
+    var onDown: ((Float, Float) -> Unit)? = null
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) onDown?.invoke(e.rawX, e.rawY)
+        return super.dispatchTouchEvent(e)
+    }
+}
+
 class CornerView(ctx: Context, private val left: Boolean, private val col: Int) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -560,13 +573,15 @@ class CornerView(ctx: Context, private val left: Boolean, private val col: Int) 
         p.strokeWidth = 1.8f * d
         val w = width.toFloat()
         val h = height.toFloat()
-        val m = 6f * d
-        val s = minOf(w, h) - 2 * m
+        // always the same size (16 dp), centred in the row, whatever the row height is
+        val s = minOf(16f * d, h - 4f * d, w - 4f * d)
         if (s <= 0f) return
+        val m = 8f * d
+        val top = (h - s) / 2f
         for (i in 1..3) {
             val t = s * i / 3f
-            if (left) c.drawLine(m, h - m - t, m + t, h - m, p)
-            else c.drawLine(w - m, h - m - t, w - m - t, h - m, p)
+            if (left) c.drawLine(m, top + s - t, m + t, top + s, p)
+            else c.drawLine(w - m, top + s - t, w - m - t, top + s, p)
         }
     }
 }

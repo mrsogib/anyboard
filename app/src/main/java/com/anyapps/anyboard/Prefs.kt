@@ -68,6 +68,9 @@ class Prefs(private val ctx: Context) {
     val showAvro get() = b("show_avro", true)
     val showBijoy get() = b("show_bijoy", true)
 
+    /** keeps the launcher entry in line with the setting (called when the keyboard or the settings start) */
+    fun applyHidden() = setAppHidden(b("hide_app", false))
+
     /** The launcher entry is an alias, so it can be switched off while the keyboard keeps working. */
     fun setAppHidden(hidden: Boolean) {
         put("hide_app", hidden)

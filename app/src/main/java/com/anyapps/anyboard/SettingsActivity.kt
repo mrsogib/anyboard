@@ -2,6 +2,7 @@ package com.anyapps.anyboard
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,7 +14,6 @@ import android.os.Vibrator
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -37,7 +37,6 @@ class SettingsActivity : Activity() {
     private var card: LinearLayout? = null
     private val d get() = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
-    private fun px(v: Int) = (v * d).toInt()
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
     // ---------- small building blocks (every section is a card, every setting has room around it)
@@ -49,7 +48,7 @@ class SettingsActivity : Activity() {
         t.textSize = 13f
         t.isAllCaps = true
         t.setTextColor(0xFF1A73E8.toInt())
-        t.setPadding(dp(6), dp(22), 0, dp(6))
+        t.setPadding(dp(4), dp(14), 0, dp(4))
         root.addView(t)
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
@@ -57,7 +56,7 @@ class SettingsActivity : Activity() {
         bg.setColor(0xFFF6F7F9.toInt())
         bg.cornerRadius = dp(16).toFloat()
         c.background = bg
-        c.setPadding(dp(16), dp(10), dp(16), dp(12))
+        c.setPadding(dp(12), dp(6), dp(12), dp(8))
         root.addView(c, lp())
         card = c
         if (hint != null) note(hint)
@@ -68,7 +67,7 @@ class SettingsActivity : Activity() {
         t.text = title
         t.textSize = 14f
         t.setTextColor(0xFF444444.toInt())
-        t.setPadding(0, dp(14), 0, dp(2))
+        t.setPadding(0, dp(8), 0, dp(1))
         card?.addView(t)
     }
 
@@ -77,7 +76,7 @@ class SettingsActivity : Activity() {
         v.text = t
         v.textSize = 12f
         v.setTextColor(0xFF666666.toInt())
-        v.setPadding(0, dp(2), 0, dp(6))
+        v.setPadding(0, dp(1), 0, dp(3))
         card?.addView(v)
         return v
     }
@@ -96,7 +95,7 @@ class SettingsActivity : Activity() {
         v.textSize = 16f
         v.isChecked = prefs.b(key, def)
         v.setOnCheckedChangeListener { _, c -> prefs.put(key, c); on?.invoke(c) }
-        v.setPadding(0, dp(10), 0, dp(if (sub == null) 10 else 2))
+        v.setPadding(0, dp(6), 0, dp(if (sub == null) 6 else 1))
         card?.addView(v)
         if (sub != null) note(sub)
     }
@@ -120,7 +119,7 @@ class SettingsActivity : Activity() {
     private fun slider(label: String, key: String, min: Int, max: Int, def: Int, fmt: (Int) -> String, onDone: ((Int) -> Unit)? = null) {
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
-        row.setPadding(0, dp(14), 0, 0)
+        row.setPadding(0, dp(8), 0, 0)
         val l = TextView(this)
         l.text = label
         l.textSize = 16f
@@ -150,7 +149,7 @@ class SettingsActivity : Activity() {
         val sv = ScrollView(this)
         root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(16), dp(16), dp(16), dp(48))
+        root.setPadding(dp(10), dp(10), dp(10), dp(32))
         sv.addView(root)
 
         val h = TextView(this)
@@ -202,10 +201,10 @@ class SettingsActivity : Activity() {
         radio("Space between keys", "gapi", listOf("Normal", "Wide", "Wider"), 1)
 
         section("6 · Size and spacing")
-        slider("Keyboard height", "height", 70, 130, 100, { "$it %  (a key row ≈ ${px(50) * it / 100} px)" })
-        slider("Bottom height (regular and floating)", "bottom", 0, 40, 12, { "$it dp  (≈ ${px(it)} px)" })
+        slider("Keyboard height", "height", 70, 130, 100, { "$it %  (a key row ≈ ${dp(50) * it / 100} px)" })
+        slider("Bottom height (regular and floating)", "bottom", 0, 40, 12, { "$it dp  (≈ ${dp(it)} px)" })
         note("Space left under the last row. The upper half of it still works as Space, Enter and ?123.")
-        slider("Floating margin", "fmargin", 12, 48, 24, { "$it dp  (≈ ${px(it)} px)" })
+        slider("Floating margin", "fmargin", 12, 48, 24, { "$it dp  (≈ ${dp(it)} px)" })
         note("Height of the grip bar under the floating keyboard.")
 
         section("7 · Toolbar and menu", "Drag ≡ to reorder the toolbar (up = further left). The switch shows or hides the item there.")
@@ -267,7 +266,7 @@ class SettingsActivity : Activity() {
             v.text = name
             v.isChecked = prefs.opt("mn", id)
             v.setOnCheckedChangeListener { _, c -> prefs.put("mn_$id", c) }
-            v.setPadding(0, dp(8), 0, dp(8))
+            v.setPadding(0, dp(5), 0, dp(5))
             card?.addView(v)
         }
 
@@ -275,7 +274,14 @@ class SettingsActivity : Activity() {
         note("The mic button hands over to Google voice typing, which turns on straight away. Text it types appears in the field and the keyboard comes back.")
 
         section("9 · App icon")
-        sw("Hide AnyBoard from the app drawer / home screen", "hide_app", false, "It stays in the phone's Settings → Apps list, and you can still open these settings from Settings → Languages & input → on-screen keyboard.") { prefs.setAppHidden(it) }
+        sw("Hide AnyBoard from the app drawer / home screen", "hide_app", false,
+            "Open these settings later from the ⚙ item in the keyboard's menu, or Phone Settings → Languages & input → on-screen keyboard.") {
+            prefs.setAppHidden(it)
+            AlertDialog.Builder(this)
+                .setMessage(if (it) "The app icon is switched off. Home screens without an app drawer may keep showing the old icon until the launcher refreshes: restart the phone or the launcher, or remove the old icon by hand."
+                else "The app icon is back. If it is missing, restart the launcher or the phone.")
+                .setPositiveButton("OK", null).show()
+        }
 
         section("10 · Pinned items file", "Pinned texts (as they are) and the full path and file name of pinned pictures are saved to a file every time you pin or unpin. After a reinstall they come back from it.")
         s4 = TextView(this); card?.addView(s4)
@@ -363,6 +369,7 @@ class SettingsActivity : Activity() {
         val cur = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
         s1.text = if (en) "✓ Enabled" else "Not enabled yet"
         s2.text = if (cur.startsWith(packageName)) "✓ Selected" else "Not selected yet"
+        prefs.applyHidden()
         Backup.restoreOnce(this)
         Thread { Backup.sync(this) }.start()   // makes the pins file the first time the app is opened
         updateStatus()

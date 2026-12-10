@@ -47,19 +47,14 @@ object Layouts {
 
     private const val BD = "১২৩৪৫৬৭৮৯০"
     private const val SHSYM = "!@#\$%^&*()"
-    private const val H = "\u09CD"
 
-    // Ridmik / Gboard symbol hints on the letter keys (first item of the long-press popup)
-    private val HINT = mapOf(
-        'q' to "%", 'w' to "\\", 'e' to "|", 'r' to "=", 't' to "[", 'y' to "]", 'u' to "<", 'i' to ">",
-        'o' to "{", 'p' to "}", 'a' to "@", 's' to "#", 'd' to "৳", 'f' to "_", 'g' to "&", 'h' to "-",
-        'j' to "+", 'k' to "(", 'l' to ")", 'z' to "*", 'x' to "\"", 'c' to "'", 'v' to ":",
-        'b' to ";", 'n' to "!", 'm' to "?"
-    )
-
-    // the other half of a pair (shown with Shift held) so both halves are reachable
-    private val MATE = mapOf(
-        't' to "]", 'y' to "[", 'u' to ">", 'i' to "<", 'o' to "}", 'p' to "{", 'k' to ")", 'l' to "(", 'v' to ";", 'b' to ":"
+    // Symbols behind the letter keys, by position (they follow the symbol plate): q..p = its 3rd row, a..l = its 4th row.
+    // The first symbol is the key's own face on the symbol plate. The z..m row stays free of symbols.
+    private val SYM = mapOf(
+        'q' to "~ `", 'w' to ":", 'e' to ";", 'r' to "_", 't' to "√", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ × ±",
+        'o' to "[ {", 'p' to "] }",
+        'a' to "\"", 's' to "'", 'd' to "• ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "\\ |", 'h' to "< « ‹", 'j' to "> » ›",
+        'k' to "/ ÷", 'l' to "?"
     )
 
     private val LAT = mapOf(
@@ -101,13 +96,13 @@ object Layouts {
 
     private fun bnAlt(l: String, numRow: Boolean, i: Int, hint: Char?): String {
         val extra = (BN_ALT[l] ?: "").split(' ').filter { it.isNotEmpty() && it !in BJ_USED }.distinct().joinToString(" ")
-        val sym = if (hint != null) HINT[hint] ?: "" else ""
+        val sym = if (extra.isEmpty() && hint != null) SYM[hint] ?: "" else ""   // Bijoy: symbols only on keys with no Bangla extras
         return ((if (!numRow && i >= 0) "${BD[i]} " else "") + extra + " " + sym).trim()
     }
 
     private fun latAlt(c: Char, mode: Int, numRow: Boolean, i: Int): String {
         val d = if (!numRow && i >= 0) "${(i + 1) % 10} " else ""
-        val h = (HINT[c] ?: "") + " "
+        val h = (SYM[c] ?: "") + " "
         val l = if (mode == EN) (LAT[c] ?: "") else (AVRO_ALT[c] ?: "")
         return (d + h + l).trim()
     }
@@ -115,10 +110,10 @@ object Layouts {
     /** a symbol-plate key */
     private fun sk(s: String, alts: String = "", cross: Boolean = false) = Key(s, 1f, T_CHAR, alts, null, 0, -1, "", cross)
 
-    private fun bijoyKey(p: List<String>, hasant: Boolean, alts: String, q: Char, hold: Int = 0): Key {
+    private fun bijoyKey(p: List<String>, hasant: Boolean, alts: String, hold: Int = 0): Key {
         val a = if (hasant) HASANT[p[0]] ?: p[0] else p[0]
         val b = if (hasant) HASANT[p[1]] ?: p[1] else p[1]
-        val sh = ((BN_SHIFT_ALT[p[0]] ?: "") + " " + (MATE[q] ?: "")).trim()
+        val sh = BN_SHIFT_ALT[p[0]] ?: ""
         return Key(a, 1f, T_CHAR, alts, b, hold, -1, sh)
     }
 
@@ -126,11 +121,10 @@ object Layouts {
         val rows = ArrayList<List<Key>>()
         val bn = mode != EN
         val dg = if (bn) BD else "1234567890"
-        if (numRow) rows.add(dg.mapIndexed { i, ch ->
-            Key(
-                ch.toString(), 1f, T_CHAR, if (!bn && i < 9) NUMALT[i] else "", SHSYM[i].toString(), 0, -1,
-                if (bn && i == 6) "\u0981" else ""   // Shift + hold 7 (&) = ঁ
-            )
+        if (numRow || page == 1) rows.add(dg.mapIndexed { i, ch ->
+            val face = if (i == 3 && bn) "৳" else SHSYM[i].toString()
+            val behind = if (i == 3) (if (bn) "$" else "৳") else if (bn && i == 6) "\u0981" else ""   // Shift + hold 7 (&) = ঁ
+            Key(ch.toString(), 1f, T_CHAR, if (!bn && i < 9 && page == 0) NUMALT[i] else "", face, 0, -1, behind)
         })
         val sp = Key(name(mode), 5f, T_SPACE, ext = true)
         val enter = Key("", 1.5f, T_ENTER, icon = Icons.ENTER, hold = 6, ext = true)
@@ -141,11 +135,11 @@ object Layouts {
             val low = ArrayList<Key>()
             if (mode == BIJOY) {
                 "qwertyuiop".let { q ->
-                    pairs(BJ1).forEachIndexed { i, p -> top.add(bijoyKey(p, hasant, bnAlt(p[0], numRow, i, q[i]), q[i], if (i == 5) 5 else 0)) }
+                    pairs(BJ1).forEachIndexed { i, p -> top.add(bijoyKey(p, hasant, bnAlt(p[0], numRow, i, q[i]), if (i == 5) 5 else 0)) }
                 }
-                "asdfghjkl".let { q -> pairs(BJ2).forEachIndexed { i, p -> mid.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), q[i])) } }
+                "asdfghjkl".let { q -> pairs(BJ2).forEachIndexed { i, p -> mid.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]))) } }
                 "zxcvbnm".let { q ->
-                    pairs(BJ3).forEachIndexed { i, p -> low.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), q[i], if (i < 4) HOLD[i] else 0)) }
+                    pairs(BJ3).forEachIndexed { i, p -> low.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), if (i < 4) HOLD[i] else 0)) }
                 }
             } else {
                 "qwertyuiop".forEachIndexed { i, c ->
@@ -166,17 +160,16 @@ object Layouts {
             rows.add(listOf(Key("", 1.5f, T_SHIFT, icon = Icons.SHIFT)) + low + del)
             rows.add(listOf(Key("?123", 1.5f, T_SYM, ext = true), Key(",", 1f, T_CHAR, "! ?"), sp, dot, enter))
         } else {
-            // one symbol plate: every symbol sits on one key, extra symbols are behind it (no symbol appears twice)
+            // symbol plate: 4 rows of 10 keys + the bottom row. Every symbol has its own key; a second symbol sits behind it.
+            // $ and ৳: the one that matches the keyboard is on the face, the other is behind.
+            val cur = if (bn) sk("৳", "$") else sk("$", "৳")
+            rows.add(listOf(sk("!"), sk("@"), sk("#"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*"), sk("("), sk(")")))
             rows.add(listOf(
-                sk("@", "# & *"), sk("৳", "$"), sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("(", ") [ ] { }"),
-                sk("<", "« ‹"), sk(">", "» ›"), sk("+", "× ±"), sk("-", "— –"), sk("/", "÷")
+                sk("~", "`"), sk(":"), sk(";"), sk("_"), sk("√"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "× ±"), sk("[", "{"), sk("]", "}")
             ))
-            rows.add(listOf(Key("", 0.5f, T_PAD)) + listOf(
-                sk("=", "≠ ≈ π √ ∆"), sk("_"), sk("~"), sk("|"), sk("\\"), sk("\""), sk("'"), sk("`"), sk("•", "¶")
-            ) + Key("", 0.5f, T_PAD))
-            rows.add(listOf(Key("", 1.5f, T_PAD)) + listOf(
-                sk("©", "® ™ ✓"), sk("?"), sk("!"), sk(":"), sk(";"), sk("…"), sk("°")
-            ) + del)
+            rows.add(listOf(
+                sk("\""), sk("'"), sk("•", "¶"), sk("©", "® ™ ✓"), sk("\\", "|"), sk("<", "« ‹"), sk(">", "» ›"), sk("/", "÷"), sk("?"), Key("", 1f, T_DEL, icon = Icons.DEL)   // narrower than on the letter plate
+            ))
             rows.add(listOf(Key("ABC", 1.5f, T_ABC, ext = true), Key(",", 1f, T_CHAR, "! ?"), sp, Key(".", 1f, T_CHAR, ": ; …"), enter))
         }
         return rows
