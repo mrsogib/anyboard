@@ -13,12 +13,31 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import kotlin.math.abs
+
+object Haptics {
+    /** strength 0..100 -> 10..40 ms and amplitude 40..255 (pulses under ~10 ms are ignored by many phones). false = no vibrator. */
+    @Suppress("DEPRECATION")
+    fun pulse(v: Vibrator?, strength: Int): Boolean {
+        if (v == null || !v.hasVibrator()) return false
+        val ms = 10L + strength * 30L / 100L
+        val amp = (40 + strength * 215 / 100).coerceIn(1, 255)
+        return try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(VibrationEffect.createOneShot(ms, if (v.hasAmplitudeControl()) amp else VibrationEffect.DEFAULT_AMPLITUDE))
+            } else v.vibrate(ms)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+}
 
 /** hi = the clear highlight colour used by the Shift key states. */
 class Pal(
@@ -58,6 +77,10 @@ class KeyboardView(ctx: Context) : View(ctx) {
     var swipeOn = false
     var vibrateOn = true
     var soundOn = false
+    var vibStrength = 50    // 0..100
+    var soundStrength = 50  // 0..100
+    var hasant = false      // Bijoy: the hasant key was tapped, vowel keys show full vowels
+    var bottomPad = 0       // px under the last row; the lower half of it still counts as Space / Enter / ?123
     var inset = 3.2f    // dp on each side of a key
 
     private val keys = ArrayList<Key>()
@@ -120,7 +143,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         keys.clear()
         rects.clear()
         if (width == 0 || rowsData.isEmpty()) return
-        val rh = height.toFloat() / rowsData.size
+        val rh = (height - bottomPad).coerceAtLeast(1) / rowsData.size.toFloat()
         rowsData.forEachIndexed { ri, row ->
             val tot = row.sumOf { it.w.toDouble() }.toFloat()
             var x = 0f
@@ -151,12 +174,19 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private fun effAlts(k: Key): List<String> {
         if (k.type != T_CHAR) return emptyList()
         if (k.hold != 0 && power) return emptyList()
-        if (k.isNum && sym) return emptyList()
-        if (!k.isNum && upper && k.shiftLabel != null) return emptyList()
+        if (k.isNum && sym) return k.shiftAltList
+        if (!k.isNum && upper && k.shiftLabel != null) return k.shiftAltList
         return k.altList
     }
 
     private fun keyAt(x: Float, y: Float): Int {
+        val rowsBottom = height - bottomPad
+        if (y > rowsBottom) {
+            // strip under the keys: only the upper half of it, and only under Space / Enter / ?123
+            if (y > rowsBottom + bottomPad * 0.5f) return -1
+            for (i in rects.indices) if (keys[i].ext && x >= rects[i].left && x <= rects[i].right && rects[i].bottom >= rowsBottom - 2f) return i
+            return -1
+        }
         var best = -1
         var bd = Float.MAX_VALUE
         for (i in rects.indices) {
@@ -190,6 +220,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             fill.color = when {
                 i == pressed -> pal.press
                 isShift && power -> pal.hi
+                hasant && k.label == "\u09CD" -> pal.hi
                 special -> pal.special
                 else -> pal.key
             }
@@ -238,16 +269,11 @@ class KeyboardView(ctx: Context) : View(ctx) {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun buzz() {
-        if (vibrateOn) {
-            try {
-                if (Build.VERSION.SDK_INT >= 26) vib?.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE))
-                else vib?.vibrate(12)
-            } catch (e: Exception) {
-            }
+        if (vibrateOn && vibStrength > 0 && !Haptics.pulse(vib, vibStrength)) {
+            try { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING) } catch (e: Exception) { }
         }
-        if (soundOn) try { am.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD) } catch (e: Exception) { }
+        if (soundOn && soundStrength > 0) try { am.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, soundStrength / 100f) } catch (e: Exception) { }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -289,6 +315,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             handler.postDelayed(delRun, 400)
         } else if (k.type == T_CHAR && previewOn) showPreview(ki)
         if (k.type == T_SPACE) handler.postDelayed(longRun, 650)
+        else if (k.type == T_ENTER) handler.postDelayed(longRun, 450)
         else if (k.type == T_SHIFT) handler.postDelayed(longRun, 450)
         else if (k.type == T_CHAR && (effHold(k) != 0 || effAlts(k).isNotEmpty())) handler.postDelayed(longRun, 400)
         invalidate()
@@ -344,6 +371,10 @@ class KeyboardView(ctx: Context) : View(ctx) {
             consumed = true
             buzz()
             listener?.onSpaceHold()
+        } else if (k.type == T_ENTER) {
+            consumed = true
+            buzz()
+            listener?.onHold(k.hold)
         } else if (k.type == T_SHIFT) {
             consumed = true
             buzz()
@@ -368,7 +399,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             if (altPop != null) {
                 val t = altItems.getOrNull(altSel)
                 dismissAlt()
-                if (t != null) listener?.onAlt(t)
+                if (!t.isNullOrEmpty()) listener?.onAlt(t)
             } else if (!consumed) {
                 when (k.type) {
                     T_SPACE -> if (!spaceSwiped) {
@@ -426,11 +457,12 @@ class KeyboardView(ctx: Context) : View(ctx) {
         if (ki !in keys.indices || ki !in rects.indices) return
         hidePreview()
         val k = keys[ki]
-        val items = effAlts(k).map { if (upper && !k.isNum) it.uppercase() else it }
+        val items = if (k.cross) listOf("←", "↓", "→", "", "↑", "")
+        else effAlts(k).map { if (upper && !k.isNum) it.uppercase() else it }
         if (items.isEmpty()) return
         altItems = items
         val n = items.size
-        altCols = if (n <= 6) n else (n + 1) / 2
+        altCols = if (k.cross) 3 else if (n <= 6) n else (n + 1) / 2
         altRows = (n + altCols - 1) / altCols
         val box = LinearLayout(context)
         box.orientation = LinearLayout.VERTICAL
@@ -447,7 +479,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 tv.gravity = Gravity.CENTER
                 tv.textSize = 22f
                 tv.setTextColor(pal.text)
-                if (idx < n) { tv.text = items[idx]; altCells[idx] = tv }
+                if (idx < n && items[idx].isNotEmpty()) { tv.text = items[idx]; altCells[idx] = tv }
                 row.addView(tv, LinearLayout.LayoutParams(altW, altH))
             }
             box.addView(row)
@@ -479,7 +511,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         val col = ((x + altLocX - altLeft - altPad) / altW).toInt().coerceIn(0, altCols - 1)
         val vr = ((y + altLocY - altTop - altPad) / altH).toInt().coerceIn(0, altRows - 1)
         val idx = (altRows - 1 - vr) * altCols + col
-        if (idx < altItems.size && idx != altSel) selectAlt(idx)
+        if (idx < altItems.size && altItems[idx].isNotEmpty() && idx != altSel) selectAlt(idx)
     }
 
     private fun dismissAlt() {

@@ -10,6 +10,12 @@
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
@@ -17,12 +23,24 @@
         android:theme="@android:style/Theme.DeviceDefault.Light.DarkActionBar">
         <activity
             android:name=".SettingsActivity"
-            android:exported="true">
+            android:exported="true" />
+        <!-- The launcher entry is an alias so Settings can switch it off (hide the app from the app drawer). -->
+        <activity-alias
+            android:name=".Launcher"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher"
+            android:label="AnyBoard"
+            android:targetActivity=".SettingsActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity
+            android:name=".VoiceActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
             android:name=".KeyMapActivity"
             android:exported="false" />

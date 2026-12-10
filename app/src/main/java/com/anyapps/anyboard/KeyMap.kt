@@ -23,8 +23,8 @@ object KeyMap {
     )
 
     val avroJoint = listOf(
-        KmRow("ক্ষ", "রক্ষা", "rokkha   (kkh, or hold K)"),
-        KmRow("জ্ঞ", "বিজ্ঞান", "biggan   (gg, or hold G)"),
+        KmRow("ক্ষ", "রক্ষা", "rokkha   (kkh)"),
+        KmRow("জ্ঞ", "বিজ্ঞান", "biggan   (gg)"),
         KmRow("ঞ্চ", "পঞ্চ", "poNGco"),
         KmRow("ঞ্জ", "অঞ্জন", "oNGjon"),
         KmRow("ঙ্ক", "অঙ্ক", "oNgko"),
@@ -49,7 +49,8 @@ object KeyMap {
 
     val bijoyMarks = listOf(
         KmRow("ং", "বাংলা", "⇧Q"),
-        KmRow("ঁ  ঃ  ৎ", "চাঁদ  দুঃখ  উৎস", "hold Q and slide to the one you want"),
+        KmRow("ঁ  ঃ  ৎ", "চাঁদ  দুঃখ  উৎস", "ঁ: Shift, then hold ন (ণ) or hold 7 (&).  ঃ: hold ঙ.  ৎ: hold ত"),
+        KmRow("্ then a vowel key", "ইট", "tap ্ once: the vowel keys show the full vowels (আ ই ঈ উ ঊ ঋ এ ঐ), ও shows ো"),
         KmRow("আ  অ", "আম", "hold F (া) for আ,  ⇧F for অ"),
         KmRow("ই  ঈ", "ইট", "hold D (ি)"),
         KmRow("উ  ঊ", "উট", "hold S (ু)"),

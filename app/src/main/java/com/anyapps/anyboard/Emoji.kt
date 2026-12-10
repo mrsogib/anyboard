@@ -1,9 +1,7 @@
 package com.anyapps.anyboard
 
-/** Only common smileys and hand signs. */
+/** Only these emojis are offered (one plain plate, no category names). */
 object Emoji {
-    val smileys = ("😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😜 🤪 😝 🤑 🤗 🤭 🤫 🤔 🤐 🤨 😐 😑 😶 😏 😒 🙄 😬 🤥 " +
-        "😔 😪 🤤 😴 😷 🤒 🤕 🤢 🤮 🤧 🥵 🥶 🥴 😵 🤯 🤠 🥳 😎 🤓 🧐 😕 😟 🙁 😮 😯 😲 😳 🥺 😦 😧 😨 😰 😥 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬").split(' ')
-
-    val hands = ("👍 👎 👌 ✌\uFE0F 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝\uFE0F ✋ 🤚 🖐\uFE0F 🖖 👋 🤏 ✊ 👊 🤛 🤜 👏 🙌 👐 🤲 🤝 🙏 ✍\uFE0F 💪").split(' ')
+    val all: List<String> = ("😃 😁 😆 😅 🤣 😊 🙂 🙃 😉 😌 😍 😘 😙 😋 😜 😝 🤭 🤫 🤨 🤐 😐 😑 😶 😒 😬 🙄 🤥 😴 😷 😡 🤬 😤 🥱 😫 😢 😥 😓 😣 😖 😳 😎 🤓 🥶 🧐 🙁 😟 😯 😧 " +
+        "👍 👎 👌 ✌\uFE0F 👈 👉 🖐\uFE0F 🤏 👊 🤜 🤲 🤝 ✍\uFE0F").split(' ').distinct()
 }

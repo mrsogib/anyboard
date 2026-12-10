@@ -5,12 +5,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Vibrator
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -29,115 +32,186 @@ class SettingsActivity : Activity() {
     private lateinit var s2: TextView
     private lateinit var s4: TextView
     private lateinit var s5: TextView
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private lateinit var s6: TextView
+    private lateinit var root: LinearLayout
+    private var card: LinearLayout? = null
+    private val d get() = resources.displayMetrics.density
+    private fun dp(v: Int) = (v * d).toInt()
+    private fun px(v: Int) = (v * d).toInt()
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    // ---------- small building blocks (every section is a card, every setting has room around it)
+    private fun lp(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(-1, -2).also { it.setMargins(0, dp(top), 0, dp(bottom)) }
+
+    private fun section(title: String, hint: String? = null) {
+        val t = TextView(this)
+        t.text = title
+        t.textSize = 13f
+        t.isAllCaps = true
+        t.setTextColor(0xFF1A73E8.toInt())
+        t.setPadding(dp(6), dp(22), 0, dp(6))
+        root.addView(t)
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        val bg = GradientDrawable()
+        bg.setColor(0xFFF6F7F9.toInt())
+        bg.cornerRadius = dp(16).toFloat()
+        c.background = bg
+        c.setPadding(dp(16), dp(10), dp(16), dp(12))
+        root.addView(c, lp())
+        card = c
+        if (hint != null) note(hint)
+    }
+
+    private fun sub(title: String) {
+        val t = TextView(this)
+        t.text = title
+        t.textSize = 14f
+        t.setTextColor(0xFF444444.toInt())
+        t.setPadding(0, dp(14), 0, dp(2))
+        card?.addView(t)
+    }
+
+    private fun note(t: String): TextView {
+        val v = TextView(this)
+        v.text = t
+        v.textSize = 12f
+        v.setTextColor(0xFF666666.toInt())
+        v.setPadding(0, dp(2), 0, dp(6))
+        card?.addView(v)
+        return v
+    }
+
+    private fun btn(t: String, a: () -> Unit) {
+        val v = Button(this)
+        v.text = t
+        v.isAllCaps = false
+        v.setOnClickListener { a() }
+        card?.addView(v, lp(4, 4))
+    }
+
+    private fun sw(t: String, key: String, def: Boolean, sub: String? = null, on: ((Boolean) -> Unit)? = null) {
+        val v = Switch(this)
+        v.text = t
+        v.textSize = 16f
+        v.isChecked = prefs.b(key, def)
+        v.setOnCheckedChangeListener { _, c -> prefs.put(key, c); on?.invoke(c) }
+        v.setPadding(0, dp(10), 0, dp(if (sub == null) 10 else 2))
+        card?.addView(v)
+        if (sub != null) note(sub)
+    }
+
+    private fun radio(label: String, key: String, opts: List<String>, def: Int) {
+        sub(label)
+        val g = RadioGroup(this)
+        g.orientation = RadioGroup.HORIZONTAL
+        opts.forEachIndexed { i, o ->
+            val rb = RadioButton(this)
+            rb.text = o
+            rb.id = 1000 + i
+            g.addView(rb)
+        }
+        g.check(1000 + prefs.i(key, def).coerceIn(0, opts.size - 1))
+        g.setOnCheckedChangeListener { _, id -> prefs.put(key, id - 1000) }
+        card?.addView(g)
+    }
+
+    /** A slider that always shows the value being applied (fmt gives the px / % text). */
+    private fun slider(label: String, key: String, min: Int, max: Int, def: Int, fmt: (Int) -> String, onDone: ((Int) -> Unit)? = null) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(0, dp(14), 0, 0)
+        val l = TextView(this)
+        l.text = label
+        l.textSize = 16f
+        val v = TextView(this)
+        v.textSize = 14f
+        v.setTextColor(0xFF1A73E8.toInt())
+        v.gravity = Gravity.END
+        row.addView(l, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(v, LinearLayout.LayoutParams(-2, -2))
+        card?.addView(row)
+        val sb = SeekBar(this)
+        sb.max = max - min
+        val cur = prefs.i(key, def).coerceIn(min, max)
+        sb.progress = cur - min
+        v.text = fmt(cur)
+        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { prefs.put(key, p + min); v.text = fmt(p + min) }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) { onDone?.invoke(sb.progress + min) }
+        })
+        card?.addView(sb, lp(2, 4))
+    }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         prefs = Prefs(this)
         val sv = ScrollView(this)
-        val col = LinearLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(18), dp(18), dp(18), dp(40))
-        sv.addView(col)
-
-        fun title(t: String) {
-            val v = TextView(this)
-            v.text = t
-            v.textSize = 18f
-            v.setPadding(0, dp(18), 0, dp(6))
-            col.addView(v)
-        }
-        fun btn(t: String, a: () -> Unit) {
-            val v = Button(this)
-            v.text = t
-            v.setOnClickListener { a() }
-            col.addView(v)
-        }
-        fun sw(t: String, key: String, def: Boolean) {
-            val v = Switch(this)
-            v.text = t
-            v.isChecked = prefs.b(key, def)
-            v.setOnCheckedChangeListener { _, c -> prefs.put(key, c) }
-            v.setPadding(0, dp(8), 0, dp(8))
-            col.addView(v)
-        }
-        fun swOpt(pre: String, id: String, label: String) {
-            val v = Switch(this)
-            v.text = label
-            v.isChecked = prefs.opt(pre, id)
-            v.setOnCheckedChangeListener { _, c -> prefs.put(pre + "_" + id, c) }
-            v.setPadding(0, dp(6), 0, dp(6))
-            col.addView(v)
-        }
-        fun radio(label: String, key: String, opts: List<String>, def: Int) {
-            val t = TextView(this)
-            t.text = label
-            t.setPadding(0, dp(10), 0, 0)
-            col.addView(t)
-            val g = RadioGroup(this)
-            g.orientation = RadioGroup.HORIZONTAL
-            opts.forEachIndexed { i, o ->
-                val rb = RadioButton(this)
-                rb.text = o
-                rb.id = 1000 + i
-                g.addView(rb)
-            }
-            g.check(1000 + prefs.i(key, def).coerceIn(0, opts.size - 1))
-            g.setOnCheckedChangeListener { _, id -> prefs.put(key, id - 1000) }
-            col.addView(g)
-        }
+        root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(16), dp(16), dp(16), dp(48))
+        sv.addView(root)
 
         val h = TextView(this)
         h.text = "AnyBoard"
-        h.textSize = 26f
-        col.addView(h)
+        h.textSize = 28f
+        root.addView(h)
 
-        title("Setup")
-        s1 = TextView(this); col.addView(s1)
-        btn("1. Enable AnyBoard") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-        s2 = TextView(this); col.addView(s2)
-        btn("2. Select AnyBoard as keyboard") {
-            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
-        }
+        section("1 · Set up")
+        s1 = TextView(this); card?.addView(s1)
+        btn("Enable AnyBoard") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+        s2 = TextView(this); card?.addView(s2)
+        btn("Select AnyBoard as keyboard") { (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker() }
         btn("Key map: Avro and Bijoy tricky letters (যুক্তাক্ষর)") { startActivity(Intent(this, KeyMapActivity::class.java)) }
-        title("Try it")
         val et = EditText(this)
-        et.hint = "Type here to test"
-        col.addView(et)
+        et.hint = "Type here to try the keyboard"
+        card?.addView(et, lp(8, 0))
 
-        title("Typing")
-        sw("Word suggestion bar (no autocorrect)", "suggest", true)
+        section("2 · Typing")
+        sw("Auto-correct", "autocorrect", true, "Fixes a word when you press Space, using your dictionary files. Backspace puts back what you typed. The suggestion bar is always on.")
         sw("Swipe typing (English)", "swipe", true)
         sw("Number row", "numrow", true)
         sw("Key preview popup", "preview", true)
-        title("Feedback")
-        sw("Vibration", "vibrate", true)
-        sw("Key sound", "sound", false)
+        sub("Languages offered when you hold the Space bar")
+        sw("Avro", "show_avro", true)
+        sw("Bijoy", "show_bijoy", true)
+        note("English is always there.")
 
-        title("Look")
-        sw("Pure black (AMOLED) in dark mode", "amoled", false)
+        section("3 · Dictionary files")
+        note("One file each for English, Bijoy and Avro. Each line is  typed = corrected.  Words you type are added as  word = word  in A–Z order. Change the right side to fix a word.")
+        s6 = TextView(this)
+        s6.textSize = 12f
+        card?.addView(s6)
+        btn("Reload the dictionary files after editing") { Dict.get(this).reloadUser(); toast("Reloaded") }
+        btn("Forget learned words (keeps your corrections)") { Dict.get(this).clearLearned(); toast("Done") }
+
+        section("4 · Feedback")
+        sw("Vibration", "vibrate", true)
+        slider("Vibration strength", "vib_str", 0, 100, 50, { "$it %" }) {
+            Haptics.pulse(getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator, it)   // feel it right away
+        }
+        sw("Key sound", "sound", false, "Uses the phone's touch sounds.")
+        slider("Sound strength", "snd_str", 0, 100, 50, { "$it %" })
+
+        section("5 · Look")
+        sw("Follow the phone's colours and dark mode", "follow", true, "Off = use the theme chosen below, inside the app.")
+        radio("In-app theme (used when the switch above is off)", "app_theme", listOf("Light", "Dark", "AMOLED"), 1)
+        sw("Pure black (AMOLED) in dark mode", "amoled", false, "Only when following the phone.")
         radio("Contrast of Shift, Backspace, Enter and ?123", "contrast", listOf("Low", "High", "Max"), 1)
         radio("Space between keys", "gapi", listOf("Normal", "Wide", "Wider"), 1)
-        val hl = TextView(this)
-        hl.text = "Keyboard height"
-        hl.setPadding(0, dp(10), 0, 0)
-        col.addView(hl)
-        val sb = SeekBar(this)
-        sb.max = 60
-        sb.progress = (prefs.height - 70).coerceIn(0, 60)
-        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { prefs.put("height", p + 70) }
-            override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) {}
-        })
-        col.addView(sb)
 
-        // ---- toolbar order: drag the ≡ handle up or down (up = further left in the toolbar)
-        title("Toolbar: drag ≡ to reorder (up = left). The switch shows or hides it.")
+        section("6 · Size and spacing")
+        slider("Keyboard height", "height", 70, 130, 100, { "$it %  (a key row ≈ ${px(50) * it / 100} px)" })
+        slider("Bottom height (regular and floating)", "bottom", 0, 40, 12, { "$it dp  (≈ ${px(it)} px)" })
+        note("Space left under the last row. The upper half of it still works as Space, Enter and ?123.")
+        slider("Floating margin", "fmargin", 12, 48, 24, { "$it dp  (≈ ${px(it)} px)" })
+        note("Height of the grip bar under the floating keyboard.")
+
+        section("7 · Toolbar and menu", "Drag ≡ to reorder the toolbar (up = further left). The switch shows or hides the item there.")
         val orderBox = LinearLayout(this)
         orderBox.orientation = LinearLayout.VERTICAL
-        col.addView(orderBox)
+        card?.addView(orderBox)
         fun saveOrder() {
             val ids = (0 until orderBox.childCount).map { orderBox.getChildAt(it).tag as String }
             prefs.put("tb_order", ids.joinToString(","))
@@ -147,7 +221,7 @@ class SettingsActivity : Activity() {
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             row.tag = id
-            row.setBackgroundColor(0xFFF1F3F4.toInt())
+            row.setBackgroundColor(0xFFFFFFFF.toInt())
             val handle = TextView(this)
             handle.text = "≡"
             handle.textSize = 28f
@@ -185,21 +259,29 @@ class SettingsActivity : Activity() {
                 }
                 true
             }
-            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            lp.setMargins(0, dp(2), 0, dp(2))
-            orderBox.addView(row, lp)
+            orderBox.addView(row, lp(2, 2))
+        }
+        sub("Items inside the menu")
+        OPTS.forEach { (id, name) ->
+            val v = Switch(this)
+            v.text = name
+            v.isChecked = prefs.opt("mn", id)
+            v.setOnCheckedChangeListener { _, c -> prefs.put("mn_$id", c) }
+            v.setPadding(0, dp(8), 0, dp(8))
+            card?.addView(v)
         }
 
-        title("Items inside the menu")
-        OPTS.forEach { (id, name) -> swOpt("mn", id, name) }
+        section("8 · Voice typing")
+        note("The mic button hands over to Google voice typing, which turns on straight away. Text it types appears in the field and the keyboard comes back.")
 
-        title("Permissions")
-        s4 = TextView(this); col.addView(s4)
+        section("9 · App icon")
+        sw("Hide AnyBoard from the app drawer / home screen", "hide_app", false, "It stays in the phone's Settings → Apps list, and you can still open these settings from Settings → Languages & input → on-screen keyboard.") { prefs.setAppHidden(it) }
+
+        section("10 · Pinned items file", "Pinned texts (as they are) and the full path and file name of pinned pictures are saved to a file every time you pin or unpin. After a reinstall they come back from it.")
+        s4 = TextView(this); card?.addView(s4)
         btn("Allow screenshots in clipboard") { requestPerm(mediaPerm()) }
-
-        title("Backup (learned words, pinned text, links to pinned pictures)")
-        s5 = TextView(this); col.addView(s5)
-        btn("Allow file access (turns on automatic backup)") {
+        s5 = TextView(this); card?.addView(s5)
+        btn("Allow file access (saves the file in AnyBoard/ on the phone)") {
             if (Build.VERSION.SDK_INT >= 30) {
                 try {
                     startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
@@ -208,24 +290,15 @@ class SettingsActivity : Activity() {
                 }
             } else requestPerm(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
-        btn("Back up now") { backupNow() }
-        btn("Restore from the automatic backup") {
-            toast(Backup.restoreAuto(this) ?: "No automatic backup found. Allow file access first.")
-        }
-        btn("Other way: choose a backup file to save to") {
+        btn("Also save it in a place I choose") {
             startActivityForResult(
                 Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "anyboard_backup.txt"), 11
+                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "anyboard_pins.txt"), 11
             )
         }
-        btn("Other way: restore from a file") {
+        btn("Save the file now") { backupNow() }
+        btn("Restore pins from a file") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 12)
-        }
-
-        title("Data")
-        btn("Forget learned words") {
-            Dict.get(this).clearLearned()
-            toast("Done")
         }
         btn("Clear clipboard history (keeps pinned items)") {
             Store.write(this, Store.read(this).filter { it.pin })
@@ -244,17 +317,9 @@ class SettingsActivity : Activity() {
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun backupNow() {
-        if (!Backup.ready(this)) { toast("Still loading, try again in a moment"); return }
-        if (Backup.writeAuto(this)) { toast("Backed up to AnyBoard/anyboard_backup.txt"); return }
-        val u = prefs.s("backup_uri", "")
-        if (u.isEmpty()) { toast("Allow file access first (or choose a backup file)"); return }
-        try {
-            val os = try { contentResolver.openOutputStream(Uri.parse(u), "wt") } catch (e: Exception) { contentResolver.openOutputStream(Uri.parse(u), "w") }
-            os?.use { Backup.write(this, it) }
-            toast("Backed up")
-        } catch (e: Exception) {
-            toast("Backup failed. Choose the backup file again")
-        }
+        val w = Backup.sync(this)
+        toast(if (w != null) "Saved to $w" else "Could not save the file")
+        updateStatus()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -277,11 +342,13 @@ class SettingsActivity : Activity() {
 
     private fun updateStatus() {
         s4.text = if (granted(mediaPerm())) "✓ Screenshots allowed" else "Screenshots not allowed yet"
+        val chosen = prefs.s("backup_uri", "").isNotEmpty()
         s5.text = when {
-            Backup.canAuto(this) -> "✓ Automatic backup is on (AnyBoard/anyboard_backup.txt)"
-            prefs.s("backup_uri", "").isNotEmpty() -> "✓ Backing up to the file you chose"
-            else -> "Backup is off. Tap \"Allow file access\"."
+            Backup.canAuto(this) -> "✓ File saved automatically at AnyBoard/anyboard_pins.txt" + (if (chosen) " and in the place you chose" else "")
+            chosen -> "✓ File saved in the place you chose. (Allow file access to also keep a copy in AnyBoard/)"
+            else -> "Not safe from uninstall yet: allow file access, or choose a place."
         }
+        s6.text = "Folder: " + Dict.get(this).folderPath()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -297,6 +364,7 @@ class SettingsActivity : Activity() {
         s1.text = if (en) "✓ Enabled" else "Not enabled yet"
         s2.text = if (cur.startsWith(packageName)) "✓ Selected" else "Not selected yet"
         Backup.restoreOnce(this)
+        Thread { Backup.sync(this) }.start()   // makes the pins file the first time the app is opened
         updateStatus()
     }
 }

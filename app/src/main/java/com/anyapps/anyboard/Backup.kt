@@ -3,101 +3,128 @@ package com.anyapps.anyboard
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.util.Base64
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 
-/** One plain-text file: learned words, pinned texts and links to pinned image files. */
+/**
+ * One plain-text file with every pinned text (exactly as it is) and the full path + file name of every pinned picture.
+ * It is rewritten each time something is pinned or unpinned, so it can bring the pins back after a reinstall.
+ *
+ *   >>> TEXT <time>
+ *   the text, any number of lines
+ *   >>> IMAGE <time> <path of the picture file>
+ */
 object Backup {
-    private const val MAGIC = "ANYBOARD-BACKUP 2"
+    private const val MAGIC = "ANYBOARD-PINS 1"
+    private const val MARK = ">>> "
 
-    fun autoFile(): File = File(Environment.getExternalStorageDirectory(), "AnyBoard/anyboard_backup.txt")
+    /** Shared-storage copy (survives uninstall). Needs file access. */
+    fun autoFile(): File = File(Environment.getExternalStorageDirectory(), "AnyBoard/anyboard_pins.txt")
 
-    /** True once the user has allowed file access, so the app can save and restore the file by itself. */
+    private fun localFile(ctx: Context): File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "anyboard_pins.txt")
+
     fun canAuto(ctx: Context): Boolean =
         if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
         else ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
-    fun ready(ctx: Context) = Dict.get(ctx).isReady()
+    /** the file the user chose in Settings (any folder), if any */
+    private fun chosenUri(ctx: Context): Uri? = Prefs(ctx).s("backup_uri", "").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
 
-    fun writeAuto(ctx: Context): Boolean {
-        if (!canAuto(ctx) || !ready(ctx)) return false
-        return try {
+    /** Writes the pins file to every place that is set up. Returns a short description of where it went. */
+    fun sync(ctx: Context): String? {
+        val clips = Store.read(ctx)
+        var where: String? = null
+        if (canAuto(ctx)) try {
             val f = autoFile()
             f.parentFile?.mkdirs()
-            f.outputStream().use { write(ctx, it) }
-            true
+            f.outputStream().use { write(clips, it) }
+            where = f.absolutePath
         } catch (e: Exception) {
-            false
         }
+        chosenUri(ctx)?.let { u ->
+            try {
+                val os = try { ctx.contentResolver.openOutputStream(u, "wt") } catch (e: Exception) { ctx.contentResolver.openOutputStream(u, "w") }
+                os?.use { write(clips, it) }
+                where = where ?: u.toString()
+            } catch (e: Exception) {
+            }
+        }
+        if (where == null) try {
+            val f = localFile(ctx)
+            f.outputStream().use { write(clips, it) }
+            where = f.absolutePath
+        } catch (e: Exception) {
+        }
+        return where
     }
 
-    fun restoreAuto(ctx: Context): String? {
-        if (!canAuto(ctx)) return null
-        val f = autoFile()
-        if (!f.exists()) return null
-        return try { f.inputStream().use { read(ctx, it) } } catch (e: Exception) { null }
-    }
-
-    /** Merge the saved file once after a fresh install, before anything can overwrite it. */
-    fun restoreOnce(ctx: Context) {
-        val p = Prefs(ctx)
-        if (p.b("restored", false) || !canAuto(ctx)) return
-        restoreAuto(ctx)
-        p.put("restored", true)
-    }
-
-    fun write(ctx: Context, out: OutputStream) {
+    fun write(clips: List<Clip>, out: OutputStream) {
         val w = out.bufferedWriter(Charsets.UTF_8)
         w.write(MAGIC); w.newLine()
-        Dict.get(ctx).exportWords().forEach { (k, v) -> w.write("W\t$k\t$v"); w.newLine() }
-        Store.read(ctx).filter { it.pin }.forEach { c ->
+        w.write("# Pinned texts are saved exactly as they are. Pinned pictures only list where the picture file is."); w.newLine()
+        clips.filter { it.pin }.forEach { c ->
             if (c.kind == 0) {
-                w.write("T\t" + Base64.encodeToString(c.data.toByteArray(Charsets.UTF_8), Base64.NO_WRAP) + "\t" + c.ts)
+                w.write(MARK + "TEXT " + c.ts); w.newLine()
+                // a text line that itself starts with ">>>" gets one extra leading space (removed again when reading)
+                c.data.split("\n").forEach { l -> w.write(if (l.trimStart(' ').startsWith(">>>")) " $l" else l); w.newLine() }
             } else {
-                w.write("I\t" + c.data + "\t" + c.ts)
+                w.write(MARK + "IMAGE " + c.ts + " " + c.data); w.newLine()
             }
-            w.newLine()
         }
         w.flush()
     }
 
     fun read(ctx: Context, inp: InputStream): String {
-        val dict = Dict.get(ctx)
         val clips = Store.read(ctx)
-        var words = 0
         var texts = 0
         var imgs = 0
         val r = inp.bufferedReader(Charsets.UTF_8)
         val head = r.readLine() ?: return "The file is empty"
-        if (!head.startsWith("ANYBOARD-BACKUP")) return "This is not an AnyBoard backup file"
+        if (!head.startsWith("ANYBOARD-")) return "This is not an AnyBoard pins file"
+        var ts = 0L
+        var body: ArrayList<String>? = null
+        fun finishText() {
+            val b = body ?: return
+            val t = b.joinToString("\n")
+            body = null
+            if (t.isBlank()) return
+            val old = clips.firstOrNull { it.kind == 0 && it.data == t }
+            if (old == null) { clips.add(Clip(ts, true, 0, t)); texts++ } else old.pin = true
+        }
         r.forEachLine { line ->
-            val p = line.split('\t')
-            try {
-                when (p[0]) {
-                    "W" -> if (p.size >= 3) { dict.importWord(p[1], p[2].toIntOrNull() ?: 1); words++ }
-                    "T" -> if (p.size >= 3) {
-                        val t = String(Base64.decode(p[1], Base64.NO_WRAP), Charsets.UTF_8)
-                        val old = clips.firstOrNull { it.kind == 0 && it.data == t }
-                        if (old == null) { clips.add(Clip(p[2].toLongOrNull() ?: System.currentTimeMillis(), true, 0, t)); texts++ }
-                        else old.pin = true
+            if (line.startsWith(MARK)) {
+                finishText()
+                val p = line.substring(MARK.length).split(' ', limit = 3)
+                if (p[0] == "TEXT") { ts = p.getOrNull(1)?.toLongOrNull() ?: System.currentTimeMillis(); body = ArrayList() }
+                else if (p[0] == "IMAGE" && p.size == 3) {
+                    if (clips.none { it.kind == 1 && it.data == p[2] }) {
+                        clips.add(Clip(p[1].toLongOrNull() ?: System.currentTimeMillis(), true, 1, p[2]))
+                        imgs++
                     }
-                    "I" -> if (p.size >= 3) {
-                        if (clips.none { it.kind == 1 && it.data == p[1] }) {
-                            clips.add(Clip(p[2].toLongOrNull() ?: System.currentTimeMillis(), true, 1, p[1]))
-                            imgs++
-                        }
-                    }
-                    else -> {}
                 }
-            } catch (e: Exception) {
+            } else {
+                body?.add(if (line.startsWith(" ") && line.trimStart(' ').startsWith(">>>")) line.substring(1) else line)
             }
         }
+        finishText()
         Store.write(ctx, clips)
-        dict.save()
-        return "Restored $words words, $texts pinned texts and $imgs pinned image links"
+        return "Restored $texts pinned texts and $imgs pinned picture links"
+    }
+
+    /** After a fresh install: take the pins back from the saved file once, before anything can overwrite it. */
+    fun restoreOnce(ctx: Context) {
+        val p = Prefs(ctx)
+        if (p.b("restored", false)) return
+        var done = false
+        if (canAuto(ctx)) {
+            val f = autoFile()
+            if (f.exists()) { try { f.inputStream().use { read(ctx, it) }; done = true } catch (e: Exception) { } } else done = true
+        }
+        chosenUri(ctx)?.let { u -> try { ctx.contentResolver.openInputStream(u)?.use { read(ctx, it) }; done = true } catch (e: Exception) { } }
+        if (done) p.put("restored", true)
     }
 }
