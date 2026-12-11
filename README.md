@@ -62,6 +62,7 @@ Problems found and fixed:
 1. The running keyboard loaded its clip list only once (service start). A restore or "clear history" done in Settings was invisible to it, and its next save overwrote the restored pins and then the pins file. `loadClips()` now also runs every time the keyboard opens (`onStartInputView`).
 2. On a fresh install the first backup could replace the saved pins file with an empty one before it was read. `sync()` now writes the shared / chosen files only after `restoreOnce()` has read them (`restored` flag). Choosing an existing pins file in Settings reads it first.
 3. The reader split lines on `\r` as well as `\n`, so a text containing `\r\n` came back changed. It now splits on `\n` only (and ignores a BOM).
+4. Pin / unpin → file: every change goes `saveClips()` → `clips.dat` → (800 ms later) `Backup.sync()`, which writes pinned items only. Added: a pending write is flushed when the keyboard closes (`flushBackup`), `sync()` first retries a pending restore so it can't stay blocked, and `Store` reads/writes are synchronized and atomic (temp file + rename) so the backup thread cannot read a half-written list.
 Restored texts are always created with `pin = true`.
 
 ## Known issues and risks

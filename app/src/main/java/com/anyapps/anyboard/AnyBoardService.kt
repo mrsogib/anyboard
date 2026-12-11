@@ -195,6 +195,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         super.onFinishInput()
         buf.setLength(0)
         dict.save()
+        flushBackup()
     }
 
     override fun onWindowHidden() {
@@ -1228,13 +1229,29 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // the pins file (pinned texts + paths of pinned pictures) is rewritten a moment after every pin / unpin
+    private var backupDue = false
+
     private fun scheduleBackup() {
+        backupDue = true
         rh.removeCallbacks(backupRun)
         rh.postDelayed(backupRun, 800)
     }
 
+    // a pin / unpin that is still waiting for its 800 ms is written now (the keyboard is closing)
+    private fun flushBackup() {
+        if (backupDue) { rh.removeCallbacks(backupRun); autoBackup() }
+    }
+
     private fun autoBackup() {
-        Thread { try { Backup.sync(this) } catch (e: Throwable) { } }.start()
+        backupDue = false
+        Thread {
+            try {
+                val was = prefs.b("restored", false)
+                Backup.sync(this)
+                // the sync just took pins back from the old file: show them in the running keyboard too
+                if (!was && prefs.b("restored", false)) rh.post { loadClips(); if (viewMode == 1) renderBody() }
+            } catch (e: Throwable) { }
+        }.start()
     }
 
     // ---- copy / cut / paste go straight to the system clipboard. (The old context-menu copy silently did nothing in many apps.)

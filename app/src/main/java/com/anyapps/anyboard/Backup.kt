@@ -36,6 +36,7 @@ object Backup {
 
     /** Writes the pins file to every place that is set up. Returns a short description of where it went. */
     fun sync(ctx: Context): String? {
+        if (!Prefs(ctx).b("restored", false)) restoreOnce(ctx)   // a pending restore is tried first, so the file never stays stuck waiting for it
         val clips = Store.read(ctx)
         // Until the old pins file has been read once (restoreOnce), the shared / chosen files are never overwritten:
         // a fresh install has no pins yet and would replace the saved ones with an empty list.

@@ -13,6 +13,7 @@ class Clip(val ts: Long, var pin: Boolean, val kind: Int, val data: String)
 object Store {
     private fun file(ctx: Context) = File(ctx.filesDir, "clips.dat")
 
+    @Synchronized
     fun read(ctx: Context): ArrayList<Clip> {
         val out = ArrayList<Clip>()
         try {
@@ -32,14 +33,18 @@ object Store {
         return out
     }
 
+    // one writer at a time, and the new list goes to a temp file first, so the backup thread never reads a half-written file
+    @Synchronized
     fun write(ctx: Context, list: List<Clip>) {
         try {
-            file(ctx).bufferedWriter(Charsets.UTF_8).use { w ->
+            val tmp = File(ctx.filesDir, "clips.dat.tmp")
+            tmp.bufferedWriter(Charsets.UTF_8).use { w ->
                 list.forEach {
                     w.write("${it.ts}\t${if (it.pin) 1 else 0}\t${it.kind}\t" + Base64.encodeToString(it.data.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
                     w.newLine()
                 }
             }
+            if (!tmp.renameTo(file(ctx))) { file(ctx).delete(); tmp.renameTo(file(ctx)) }
         } catch (e: Exception) {
         }
     }
