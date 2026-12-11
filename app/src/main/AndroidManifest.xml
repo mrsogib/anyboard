@@ -23,19 +23,12 @@
         android:theme="@android:style/Theme.DeviceDefault.Light.DarkActionBar">
         <activity
             android:name=".SettingsActivity"
-            android:exported="true" />
-        <!-- The launcher entry is an alias so Settings can switch it off (hide the app from the app drawer). -->
-        <activity-alias
-            android:name=".Launcher"
-            android:exported="true"
-            android:icon="@drawable/ic_launcher"
-            android:label="AnyBoard"
-            android:targetActivity=".SettingsActivity">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
+        </activity>
         <activity
             android:name=".VoiceActivity"
             android:excludeFromRecents="true"

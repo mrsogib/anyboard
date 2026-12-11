@@ -2,7 +2,6 @@ package com.anyapps.anyboard
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -202,10 +201,9 @@ class SettingsActivity : Activity() {
 
         section("6 · Size and spacing")
         slider("Keyboard height", "height", 70, 130, 100, { "$it %  (a key row ≈ ${dp(50) * it / 100} px)" })
-        slider("Bottom height (regular and floating)", "bottom", 0, 40, 12, { "$it dp  (≈ ${dp(it)} px)" })
-        note("Space left under the last row. The upper half of it still works as Space, Enter and ?123.")
-        slider("Floating margin", "fmargin", 12, 48, 24, { "$it dp  (≈ ${dp(it)} px)" })
-        note("Height of the grip bar under the floating keyboard.")
+        slider("Bar height", "bar", 20, 48, 32, { "$it dp  (≈ ${dp(it)} px)" })
+        note("One height for the toolbar, the row under the keys (its upper half still works as Space, Enter and ?123) and the grip row of the floating keyboard.")
+        note("The floating keyboard always keeps the proportions of the regular one: drag a corner to make it bigger or smaller.")
 
         section("7 · Toolbar and menu", "Drag ≡ to reorder the toolbar (up = further left). The switch shows or hides the item there.")
         val orderBox = LinearLayout(this)
@@ -273,17 +271,7 @@ class SettingsActivity : Activity() {
         section("8 · Voice typing")
         note("The mic button hands over to Google voice typing, which turns on straight away. Text it types appears in the field and the keyboard comes back.")
 
-        section("9 · App icon")
-        sw("Hide AnyBoard from the app drawer / home screen", "hide_app", false,
-            "Open these settings later from the ⚙ item in the keyboard's menu, or Phone Settings → Languages & input → on-screen keyboard.") {
-            prefs.setAppHidden(it)
-            AlertDialog.Builder(this)
-                .setMessage(if (it) "The app icon is switched off. Home screens without an app drawer may keep showing the old icon until the launcher refreshes: restart the phone or the launcher, or remove the old icon by hand."
-                else "The app icon is back. If it is missing, restart the launcher or the phone.")
-                .setPositiveButton("OK", null).show()
-        }
-
-        section("10 · Pinned items file", "Pinned texts (as they are) and the full path and file name of pinned pictures are saved to a file every time you pin or unpin. After a reinstall they come back from it.")
+        section("9 · Pinned items file", "Pinned texts (as they are) and the full path and file name of pinned pictures are saved to a file every time you pin or unpin. After a reinstall they come back from it.")
         s4 = TextView(this); card?.addView(s4)
         btn("Allow screenshots in clipboard") { requestPerm(mediaPerm()) }
         s5 = TextView(this); card?.addView(s5)
@@ -369,7 +357,6 @@ class SettingsActivity : Activity() {
         val cur = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
         s1.text = if (en) "✓ Enabled" else "Not enabled yet"
         s2.text = if (cur.startsWith(packageName)) "✓ Selected" else "Not selected yet"
-        prefs.applyHidden()
         Backup.restoreOnce(this)
         Thread { Backup.sync(this) }.start()   // makes the pins file the first time the app is opened
         updateStatus()

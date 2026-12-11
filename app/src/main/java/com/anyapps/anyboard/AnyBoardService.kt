@@ -122,7 +122,6 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         super.onCreate()
         instance = this
         prefs = Prefs(this)
-        prefs.applyHidden()   // keeps the app-icon setting in force
         dict = Dict.get(this)
         mode = prefs.i("mode", 0)
         if (!modeVisible(mode)) mode = 0
@@ -209,6 +208,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         selA = newSelStart
         selB = newSelEnd
+        if (extendFrom >= 0 && newSelStart == newSelEnd && newSelStart != extendBase) {   // the caret key has moved: stretch the selection
+            val a = extendFrom
+            extendFrom = -1
+            currentInputConnection?.setSelection(a, newSelStart)
+        }
         if (buf.isNotEmpty()) {
             if (candidatesStart == -1 || newSelStart != candidatesEnd) { buf.setLength(0); refreshSugg() }
             return
@@ -297,7 +301,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             prefs.floating, prefs.oneHand, isAmoled(), prefs.i("contrast", 1), prefs.i("gapi", 1), prefs.height, numRowOn(),
             dm.widthPixels, dm.heightPixels,
             prefs.preview, prefs.vibrate, prefs.vibStrength, prefs.sound, prefs.soundStrength, night, prefs.s("tb_order", ""),
-            prefs.bottomDp, prefs.floatMarginDp, prefs.followSystem, prefs.appTheme,
+            prefs.barDp, prefs.followSystem, prefs.appTheme,
             OPTS.joinToString("") { (if (prefs.opt("tb", it.first)) "1" else "0") + (if (prefs.opt("mn", it.first)) "1" else "0") }
         ).joinToString("|")
     }
@@ -309,28 +313,36 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // the floating keyboard remembers its own place and size for portrait and for landscape
     private fun fk(n: String) = if (landscape()) n + "_l" else n
 
-    /** the grip row under the floating keys: the bottom height and the floating margin together. The grips keep their size inside it. */
-    private fun floatBarH() = dp(prefs.floatMarginDp) + dp(prefs.bottomDp)
+    /** the grip row under the floating keys: as high as the toolbar and the regular bottom row */
+    private fun floatBarH() = barH()
 
-    /** toolbar row: two thirds of the old 44 dp */
-    private fun barH() = dp(30)
+    /** toolbar row, the bottom row of the regular keyboard and the grip row of the floating one: one shared height (Settings) */
+    private fun barH() = dp(prefs.barDp)
 
-    private fun floatW() = prefs.i(fk("fw"), (dm.widthPixels * 0.72f).toInt())
-        .coerceIn((dm.widthPixels * 0.45f).toInt(), dm.widthPixels)
+    // Floating keys keep the proportions of the regular portrait keyboard: only the width is chosen, the height follows.
+    private fun shortSide() = minOf(dm.widthPixels, dm.heightPixels)
 
-    private fun floatH(): Int {
-        val def = (rowsCount() * dp(50) * (if (landscape()) 0.55f else 0.75f)).toInt()
-        // never taller than what leaves room for the toolbar and the grip bar on this screen (matters in landscape)
-        val maxBody = minOf((dm.heightPixels * 0.6f).toInt(), dm.heightPixels - barH() - floatBarH() - dp(8))
-        return prefs.i(fk("fh"), def).coerceIn(minOf(dp(120), maxBody), maxBody)
+    private fun floatRatio() = rowsCount() * dp(50) * prefs.height / 100f / shortSide()
+
+    private fun floatMaxW(): Int {
+        val room = dm.heightPixels - barH() - floatBarH() - dp(8)          // what is left for the keys on this screen
+        return minOf(dm.widthPixels, (room / floatRatio()).toInt())
     }
+
+    private fun floatMinW() = minOf(floatMaxW(), (shortSide() * 0.55f).toInt())
+
+    private fun floatW() = prefs.i(fk("fw"), (shortSide() * 0.72f).toInt()).coerceIn(floatMinW(), floatMaxW())
+
+    private fun floatKeysH(w: Int) = (w * floatRatio()).toInt()
+
+    private fun floatH(): Int = floatKeysH(floatW())
 
     private fun floatTotalH() = barH() + floatH() + floatBarH()
 
     private fun bodyHeight(): Int {
         var rowH = dp(50) * prefs.height / 100f
         if (dm.heightPixels < dm.widthPixels) rowH *= 0.8f
-        return (rowsCount() * rowH).toInt() + dp(prefs.bottomDp)   // keys + the shared bottom strip
+        return (rowsCount() * rowH).toInt() + barH()   // keys + the bottom row
     }
 
     private fun build(): View {
@@ -347,7 +359,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         k.vibStrength = prefs.vibStrength
         k.soundOn = prefs.sound
         k.soundStrength = prefs.soundStrength
-        k.bottomPad = if (floating) 0 else dp(prefs.bottomDp)   // floating: the grip row below takes that height
+        k.bottomPad = if (floating) 0 else barH()   // floating: the grip row below is that row
         k.inset = floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", 1).coerceIn(0, 2)]
         kv = k
         val b = LinearLayout(this)
@@ -381,7 +393,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             val w = floatW()
             val lp = FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.leftMargin = prefs.i(fk("fx"), (sw - w) / 2).coerceIn(0, maxOf(0, sw - w))
-            lp.topMargin = prefs.i(fk("fy"), dm.heightPixels / 2).coerceIn(0, maxOf(0, dm.heightPixels - floatTotalH()))
+            lp.topMargin = prefs.i(fk("fy"), (dm.heightPixels - floatTotalH()) / 2).coerceIn(0, maxOf(0, dm.heightPixels - floatTotalH()))
             r.addView(pn, lp)
         } else if (one != 0) {
             val w = (sw * 0.82f).toInt()
@@ -432,36 +444,30 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return h
     }
 
+    // the corners change the width only; the keys' height follows so the proportions never change
     private fun attachResize(v: View, leftCorner: Boolean) {
-        var rx = 0f; var ry = 0f; var w0 = 0; var h0 = 0; var l0 = 0
+        var rx = 0f; var w0 = 0; var l0 = 0
         v.setOnTouchListener { _, e ->
             val pn = panel
             val bd = body
             if (pn != null && bd != null) {
                 val lp = pn.layoutParams as FrameLayout.LayoutParams
-                val minW = (dm.widthPixels * 0.45f).toInt()
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { rx = e.rawX; ry = e.rawY; w0 = lp.width; h0 = bd.layoutParams.height; l0 = lp.leftMargin }
+                    MotionEvent.ACTION_DOWN -> { rx = e.rawX; w0 = lp.width; l0 = lp.leftMargin }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = e.rawX - rx
-                        val dy = e.rawY - ry
-                        if (leftCorner) {
-                            val nw = (w0 - dx).toInt().coerceIn(minW, dm.widthPixels)
-                            lp.width = nw
-                            lp.leftMargin = (l0 + w0 - nw).coerceIn(0, maxOf(0, dm.widthPixels - nw))
-                        } else {
-                            lp.width = (w0 + dx).toInt().coerceIn(minW, maxOf(minW, dm.widthPixels - lp.leftMargin))
-                        }
+                        val maxW = minOf(floatMaxW(), if (leftCorner) l0 + w0 else dm.widthPixels - l0)
+                        val nw = (if (leftCorner) w0 - dx else w0 + dx).toInt().coerceIn(minOf(floatMinW(), maxW), maxW)
+                        lp.width = nw
+                        if (leftCorner) lp.leftMargin = (l0 + w0 - nw).coerceIn(0, maxOf(0, dm.widthPixels - nw))
                         val bl = bd.layoutParams
-                        val maxBody = minOf((dm.heightPixels * 0.6f).toInt(), dm.heightPixels - barH() - floatBarH() - dp(8))
-                        bl.height = (h0 + dy).toInt().coerceIn(minOf(dp(120), maxBody), maxBody)
+                        bl.height = floatKeysH(nw)
                         bd.layoutParams = bl
                         lp.topMargin = lp.topMargin.coerceIn(0, maxOf(0, dm.heightPixels - (barH() + bl.height + floatBarH())))
                         pn.layoutParams = lp
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         prefs.put(fk("fw"), lp.width); prefs.put(fk("fx"), lp.leftMargin); prefs.put(fk("fy"), lp.topMargin)
-                        prefs.put(fk("fh"), bd.layoutParams.height)
                     }
                 }
             }
@@ -521,7 +527,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         k.upper = upper() && page == 0
         k.power = tapState != 0 && page == 0
         k.lock = lock
-        k.sym = tapState == 1 && page == 0
+        k.sym = tapState != 0 && page == 0   // a tap on Shift always shows the symbols, even when a capital was already waiting
         k.invalidate()
     }
 
@@ -605,13 +611,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val b = bar ?: return
         b.removeAllViews()
         // keys: opens the menu | menu: closes it | any other plate: back to the keys
-        val menuBtn = IconView(this, if (viewMode == 0) Icons.GRID else Icons.KBD, pal.text, 0, 0.26f)
+        val menuBtn = pill(if (viewMode == 0) Icons.GRID else Icons.KBD)
         menuBtn.setOnClickListener {
             selMode = false; selAnchor = -1
             viewMode = if (viewMode == 0) 2 else 0
             renderBody()
         }
-        b.addView(menuBtn, ll(dp(44), -1))
+        b.addView(menuBtn, mgn(ll(dp(44), -1), 2))
         if (sugg.size == 3 && viewMode == 0) {   // the suggestion bar is always on
             sugg.forEachIndexed { i, s ->
                 val tv = TextView(this)
@@ -675,12 +681,20 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (chips == 0) {
             prefs.order().forEach { id ->
                 if (prefs.opt("tb", id) && !(id == "resize" && prefs.floating)) {
-                    val v = IconView(this, ICON[id] ?: Icons.GRID, pal.text, 0, 0.27f)
+                    val v = pill(ICON[id] ?: Icons.GRID)
                     v.setOnClickListener { runOpt(id) }
-                    b.addView(v, ll(0, -1, 1f))
+                    b.addView(v, mgn(ll(0, -1, 1f), 2))
                 }
             }
         }
+    }
+
+    // a toolbar button: rounded key-coloured pill with the icon in the middle
+    private fun pill(icon: Int): FrameLayout {
+        val f = FrameLayout(this)
+        f.background = rr(pal.key, 12f)
+        f.addView(IconView(this, icon, pal.text, 0, 0.3f), FrameLayout.LayoutParams(-1, -1))
+        return f
     }
 
     private fun toggleFloat() {
@@ -717,6 +731,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // space hold: only the three keyboards
     override fun onSpaceHold() {
         val k = kv ?: return
+        if (tapState != 0 && page == 0) {   // Shift + long press on Space opens the clipboard
+            tapState = 0
+            syncShift()
+            runOpt("clip")
+            return
+        }
         menu?.dismiss()
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
@@ -757,20 +777,24 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         "theme" to "Theme", "resize" to "Resize", "emoji" to "Emoji", "keymap" to "Key map", "settings" to "Settings"
     )
 
-    private fun iconTile(icon: Int, label: String, bg: Int = pal.key, tint: Int = pal.text): LinearLayout {
-        val t = LinearLayout(this)
-        t.orientation = LinearLayout.VERTICAL
-        t.gravity = Gravity.CENTER
-        t.background = rr(bg)
-        t.addView(IconView(this, icon, tint, 0, 0.3f), ll(dp(34), dp(26)))
+    // like Gboard: a rounded tile with the icon, the name under it
+    private fun menuTile(icon: Int, label: String, w: Int, h: Int): LinearLayout {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        val tile = FrameLayout(this)
+        tile.background = rr(pal.key, 14f)
+        tile.addView(IconView(this, icon, pal.text, 0, 0.3f), FrameLayout.LayoutParams(-1, -1))
+        col.addView(tile, ll(w, h))
         val tv = TextView(this)
         tv.text = label
-        tv.textSize = 10.5f
-        tv.setTextColor(tint)
+        tv.textSize = 11f
+        tv.setTextColor(pal.text)
         tv.gravity = Gravity.CENTER
         tv.setSingleLine()
-        t.addView(tv, ll(-2, -2))
-        return t
+        tv.setPadding(0, dp(1), 0, 0)
+        col.addView(tv, ll(w, -2))
+        return col
     }
 
     private fun textTile(txt: String, bg: Int = pal.key, tint: Int = pal.text): TextView {
@@ -833,7 +857,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val per = if (n == 0) 1 else (n + rows - 1) / rows
         // every tile is 4 wide : 3 high, as big as fits
         val bodyH = body?.layoutParams?.height ?: bodyHeight()
-        val maxH = (bodyH - dp(6)) / rows - dp(6)
+        val maxH = (bodyH - dp(6)) / rows - dp(6) - dp(15)    // the name sits under the tile
         val maxW = (panelW() - dp(24)) / per - dp(6)
         val tileW = minOf(dp(110), maxW, maxH * 4 / 3).coerceAtLeast(dp(56))
         val tileH = tileW * 3 / 4
@@ -851,9 +875,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     "float" -> if (prefs.floating) "Floating: on" else "Floating: off"
                     else -> SHORT[id] ?: id
                 }
-                val t = iconTile(ICON[id] ?: Icons.GRID, label)
+                val t = menuTile(ICON[id] ?: Icons.GRID, label, tileW, tileH)
                 t.setOnClickListener { runOpt(id) }
-                row.addView(t, mgn(ll(tileW, tileH), 3))
+                row.addView(t, mgn(ll(tileW, -2), 3))
             }
             i += cnt
             if (cnt > 0) col.addView(row, ll(-1, 0, 1f))
@@ -928,6 +952,27 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    // A key that moves the caret by the editor's own rules (Up, Down, Home, End). When selecting, the caret is put at the
+    // moving end first, the key is sent, and the selection is stretched from the anchor to wherever the caret lands.
+    private var extendFrom = -1
+    private var extendBase = -1
+
+    private fun moveByKey(code: Int, select: Boolean) {
+        val ic = currentInputConnection ?: return
+        if (select) {
+            val anchor = if (selAnchor >= 0) selAnchor else minOf(selA, selB)
+            val ext = if (selA == anchor) selB else selA
+            extendFrom = anchor
+            extendBase = ext
+            ic.setSelection(ext, ext)
+            rh.postDelayed({ extendFrom = -1 }, 500)
+        } else if (selA != selB) {
+            val p = if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_MOVE_HOME) minOf(selA, selB) else maxOf(selA, selB)
+            ic.setSelection(p, p)
+        }
+        sendKey(code)
+    }
+
     private fun isMulti(): Boolean {
         val it = currentInputEditorInfo?.inputType ?: return false
         return (it and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
@@ -952,7 +997,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 ic.setSelection(if (select) anchor else target, target)
                 return
             }
-            sendKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN, if (select) KeyEvent.META_SHIFT_ON else 0)
+            moveByKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN, select)
         } catch (e: Exception) {
         }
     }
@@ -960,7 +1005,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // hold Left / Right: start / end of the visual line (Home / End keys); plain text positions in single-line fields
     private fun lineJump(end: Boolean) {
         flushAvro()
-        if (isMulti()) sendKey(if (end) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME, if (selMode) KeyEvent.META_SHIFT_ON else 0)
+        if (isMulti()) moveByKey(if (end) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME, selMode)
         else moveTo(if (end) lineEnd() else lineStart())
     }
 
@@ -1006,7 +1051,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val main = LinearLayout(this)
         main.orientation = LinearLayout.HORIZONTAL
         main.setBackgroundColor(pal.bg)
-        main.setPadding(dp(3), dp(2), dp(3), dp(2))
+        main.setPadding(dp(14), dp(3), dp(14), dp(3))
 
         fun round(v: View, c: Int = pal.key): View { v.background = rr(c, 28f); return v }
         val left = round(arrowTile(Icons.LEFT, { moveBy(-1, selMode) }) { lineJump(false) })
@@ -1048,7 +1093,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             cols.addView(colV, ll(0, -1, 1f))
         }
         main.addView(pad, ll(0, -1, 3f))
-        main.addView(cols, ll(0, -1, if (cramped) 2.4f else 1.5f))
+        val colLp = ll(0, -1, if (cramped) 2.4f else 1.5f)
+        colLp.leftMargin = dp(8)
+        main.addView(cols, colLp)
         return main
     }
 
@@ -1639,8 +1686,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     override fun onKey(k: Key, text: String) {
         swipeBest = null
         if (k.type == T_SPACE) {
-            // Shift tapped on purpose + space = open the clipboard
-            if (tapState != 0 && page == 0) { tapState = 0; syncShift(); viewMode = 1; renderBody() } else typeSpace()
+            typeSpace()
         } else typeText(text)
     }
 

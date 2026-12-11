@@ -1,8 +1,6 @@
 package com.anyapps.anyboard
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.pm.PackageManager
 
 val OPTS = listOf(
     "edit" to "Select", "float" to "Float", "clip" to "Clipboard", "voice" to "Voice typing",
@@ -11,7 +9,7 @@ val OPTS = listOf(
 )
 private val TOOLBAR_DEFAULT = setOf("edit", "float", "clip", "voice")
 
-class Prefs(private val ctx: Context) {
+class Prefs(ctx: Context) {
     private val sp = ctx.applicationContext.getSharedPreferences("anyboard", Context.MODE_PRIVATE)
     fun b(k: String, d: Boolean) = sp.getBoolean(k, d)
     fun i(k: String, d: Int) = sp.getInt(k, d)
@@ -58,29 +56,10 @@ class Prefs(private val ctx: Context) {
     val floating get() = b("float", false)
     val oneHand get() = i("onehand", 0)
 
-    /** dp under the last key row, shared by regular and floating mode */
-    val bottomDp get() = i("bottom", 12).coerceIn(0, 40)
-
-    /** dp of the grip bar under the floating keyboard */
-    val floatMarginDp get() = i("fmargin", 24).coerceIn(12, 48)
+    /** dp: the toolbar row, the row under the keys of the regular keyboard and the grip row of the floating one share this height */
+    val barDp get() = i("bar", 32).coerceIn(20, 48)
     val followSystem get() = b("follow", true)
     val appTheme get() = i("app_theme", 1)   // used when followSystem is off: 0 light, 1 dark, 2 AMOLED
     val showAvro get() = b("show_avro", true)
     val showBijoy get() = b("show_bijoy", true)
-
-    /** keeps the launcher entry in line with the setting (called when the keyboard or the settings start) */
-    fun applyHidden() = setAppHidden(b("hide_app", false))
-
-    /** The launcher entry is an alias, so it can be switched off while the keyboard keeps working. */
-    fun setAppHidden(hidden: Boolean) {
-        put("hide_app", hidden)
-        try {
-            ctx.packageManager.setComponentEnabledSetting(
-                ComponentName(ctx, "com.anyapps.anyboard.Launcher"),
-                if (hidden) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP
-            )
-        } catch (e: Exception) {
-        }
-    }
 }

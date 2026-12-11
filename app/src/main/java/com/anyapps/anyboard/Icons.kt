@@ -44,7 +44,7 @@ object Icons {
 
     fun draw(c: Canvas, id: Int, cx: Float, cy: Float, s: Float, color: Int) {
         p.color = color
-        p.strokeWidth = s * 0.14f
+        p.strokeWidth = s * 0.11f
         p.strokeCap = Paint.Cap.ROUND
         p.strokeJoin = Paint.Join.ROUND
         p.style = Paint.Style.STROKE

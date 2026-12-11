@@ -35,7 +35,7 @@ class Key(
 
     val altList: List<String> get() = split(alts)
     val shiftAltList: List<String> get() = split(shiftAlts)
-    private fun split(s: String) = if (s.isBlank()) emptyList() else s.trim().split(' ')
+    private fun split(s: String) = s.split(' ').filter { it.isNotEmpty() }
 }
 
 object Layouts {
@@ -49,12 +49,13 @@ object Layouts {
     private const val SHSYM = "!@#\$%^&*()"
 
     // Symbols behind the letter keys, by position (they follow the symbol plate): q..p = its 3rd row, a..l = its 4th row.
-    // The first symbol is the key's own face on the symbol plate. The z..m row stays free of symbols.
+    // The first symbol is the key's own face on the symbol plate. x v b m carry the symbols that have no other place.
     private val SYM = mapOf(
-        'q' to "~ `", 'w' to ":", 'e' to ";", 'r' to "_", 't' to "√", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ × ±",
-        'o' to "[ {", 'p' to "] }",
-        'a' to "\"", 's' to "'", 'd' to "• ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "\\ |", 'h' to "< « ‹", 'j' to "> » ›",
-        'k' to "/ ÷", 'l' to "?"
+        'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±",
+        'o' to "[", 'p' to "]",
+        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "\\ |", 'h' to "< « ‹", 'j' to "> » ›",
+        'k' to "/ ÷", 'l' to "?",
+        'x' to "× ★", 'v' to "{", 'b' to "}", 'm' to "∆"
     )
 
     private val LAT = mapOf(
@@ -96,7 +97,7 @@ object Layouts {
 
     private fun bnAlt(l: String, numRow: Boolean, i: Int, hint: Char?): String {
         val extra = (BN_ALT[l] ?: "").split(' ').filter { it.isNotEmpty() && it !in BJ_USED }.distinct().joinToString(" ")
-        val sym = if (extra.isEmpty() && hint != null) SYM[hint] ?: "" else ""   // Bijoy: symbols only on keys with no Bangla extras
+        val sym = if (hint != null) SYM[hint] ?: "" else ""   // the same symbols as on the English keys, after the Bangla extras
         return ((if (!numRow && i >= 0) "${BD[i]} " else "") + extra + " " + sym).trim()
     }
 
@@ -108,7 +109,7 @@ object Layouts {
     }
 
     /** a symbol-plate key */
-    private fun sk(s: String, alts: String = "", cross: Boolean = false) = Key(s, 1f, T_CHAR, alts, null, 0, -1, "", cross)
+    private fun sk(s: String, alts: String = "", cross: Boolean = false, w: Float = 1f) = Key(s, w, T_CHAR, alts, null, 0, -1, "", cross)
 
     private fun bijoyKey(p: List<String>, hasant: Boolean, alts: String, hold: Int = 0): Key {
         val a = if (hasant) HASANT[p[0]] ?: p[0] else p[0]
@@ -123,7 +124,14 @@ object Layouts {
         val dg = if (bn) BD else "1234567890"
         if (numRow || page == 1) rows.add(dg.mapIndexed { i, ch ->
             val face = if (i == 3 && bn) "৳" else SHSYM[i].toString()
-            val behind = if (i == 3) (if (bn) "$" else "৳") else if (bn && i == 6) "\u0981" else ""   // Shift + hold 7 (&) = ঁ
+            val behind = when {
+                i == 3 -> if (bn) "$" else "৳"
+                i == 2 -> "№"
+                i == 4 -> "∞ ‰"
+                i == 7 -> "× ★"
+                bn && i == 6 -> "\u0981"   // Shift + hold 7 (&) = ঁ
+                else -> ""
+            }
             Key(ch.toString(), 1f, T_CHAR, if (!bn && i < 9 && page == 0) NUMALT[i] else "", face, 0, -1, behind)
         })
         val sp = Key(name(mode), 5f, T_SPACE, ext = true)
@@ -151,26 +159,29 @@ object Layouts {
                 }
             }
             val dot = when (mode) {
-                AVRO -> Key("।", 1f, T_CHAR, ". : ; …")
-                BIJOY -> Key(".", 1f, T_CHAR, ": ; …")
-                else -> Key(".", 1f, T_CHAR, ": ; …")
+                AVRO -> Key("।", 1f, T_CHAR, ". …")
+                else -> Key(".", 1f, T_CHAR, "…")
             }
             rows.add(top)
             rows.add(listOf(Key("", 0.5f, T_PAD)) + mid + Key("", 0.5f, T_PAD))
             rows.add(listOf(Key("", 1.5f, T_SHIFT, icon = Icons.SHIFT)) + low + del)
-            rows.add(listOf(Key("?123", 1.5f, T_SYM, ext = true), Key(",", 1f, T_CHAR, "! ?"), sp, dot, enter))
+            rows.add(listOf(Key("?123", 1.5f, T_SYM, ext = true), Key(",", 1f, T_CHAR, ";"), sp, dot, enter))
         } else {
             // symbol plate: 4 rows of 10 keys + the bottom row. Every symbol has its own key; a second symbol sits behind it.
             // $ and ৳: the one that matches the keyboard is on the face, the other is behind.
             val cur = if (bn) sk("৳", "$") else sk("$", "৳")
-            rows.add(listOf(sk("!"), sk("@"), sk("#"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*"), sk("("), sk(")")))
+            rows.add(listOf(sk("!"), sk("@"), sk("#", "№"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*", "× ★"), sk("("), sk(")")))
             rows.add(listOf(
-                sk("~", "`"), sk(":"), sk(";"), sk("_"), sk("√"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "× ±"), sk("[", "{"), sk("]", "}")
+                sk("~"), sk(":"), sk(";"), sk("√"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("["), sk("]")
             ))
+            // the backspace is as wide as the average of a normal key and Enter; the other nine keys give the space
+            val w9 = (10f - (1f + 1.5f) / 2f) / 9f
             rows.add(listOf(
-                sk("\""), sk("'"), sk("•", "¶"), sk("©", "® ™ ✓"), sk("\\", "|"), sk("<", "« ‹"), sk(">", "» ›"), sk("/", "÷"), sk("?"), Key("", 1f, T_DEL, icon = Icons.DEL)   // narrower than on the letter plate
+                sk("\"", w = w9), sk("'", "`", w = w9), sk("°", "• ¶", w = w9), sk("©", "® ™ ✓", w = w9), sk("\\", "|", w = w9),
+                sk("<", "« ‹", w = w9), sk(">", "» ›", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
+                Key("", (1f + 1.5f) / 2f, T_DEL, icon = Icons.DEL)
             ))
-            rows.add(listOf(Key("ABC", 1.5f, T_ABC, ext = true), Key(",", 1f, T_CHAR, "! ?"), sp, Key(".", 1f, T_CHAR, ": ; …"), enter))
+            rows.add(listOf(Key("ABC", 1.5f, T_ABC, ext = true), Key(",", 1f, T_CHAR, ";"), sp, Key(".", 1f, T_CHAR, "…"), enter))
         }
         return rows
     }
