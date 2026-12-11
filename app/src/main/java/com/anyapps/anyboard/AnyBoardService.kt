@@ -171,6 +171,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         fixPending = false
         if (!modeVisible(mode)) { mode = 0; prefs.put("mode", 0) }
         dict.reloadUser()
+        loadClips()   // Settings (restore / clear) may have changed the saved clips since this service started
         syncClipboard()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val v = info.inputType and InputType.TYPE_MASK_VARIATION
@@ -319,6 +320,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     /** toolbar row, the bottom row of the regular keyboard and the grip row of the floating one: one shared height (Settings) */
     private fun barH() = dp(prefs.barDp)
 
+    private val TB_W = 44   // dp: width of every toolbar button
+    private val MENU_SCALE = 0.55f   // menu plate tiles: share of the old size
+
     // Floating keys keep the proportions of the regular portrait keyboard: only the width is chosen, the height follows.
     private fun shortSide() = minOf(dm.widthPixels, dm.heightPixels)
 
@@ -351,6 +355,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val sw = dm.widthPixels
         val floating = prefs.floating
         val one = if (floating) 0 else prefs.oneHand
+        val barPx = barH()   // ONE value: the toolbar row and the row under the keys can never differ
         val k = KeyboardView(this)
         k.listener = this
         k.pal = pal
@@ -359,7 +364,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         k.vibStrength = prefs.vibStrength
         k.soundOn = prefs.sound
         k.soundStrength = prefs.soundStrength
-        k.bottomPad = if (floating) 0 else barH()   // floating: the grip row below is that row
+        k.bottomPad = if (floating) 0 else barPx   // floating: the grip row below is that row
         k.inset = floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", 1).coerceIn(0, 2)]
         kv = k
         val b = LinearLayout(this)
@@ -373,7 +378,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         pn.orientation = LinearLayout.VERTICAL
         pn.setBackgroundColor(pal.bg)
         panel = pn
-        pn.addView(b, ll(-1, barH()))
+        pn.addView(b, ll(-1, barPx))
         pn.addView(bd, ll(-1, if (floating) floatH() else bodyHeight()))
         if (floating) pn.addView(floatBar(), ll(-1, floatBarH()))   // grip bar; its height is a setting
         // regular mode: the bottom strip lives inside the keyboard view (its upper half still acts as Space / Enter / ?123)
@@ -611,13 +616,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val b = bar ?: return
         b.removeAllViews()
         // keys: opens the menu | menu: closes it | any other plate: back to the keys
-        val menuBtn = pill(if (viewMode == 0) Icons.GRID else Icons.KBD)
+        val menuBtn = pill(Icons.GRID)   // always the same 4-square icon, on every plate
         menuBtn.setOnClickListener {
             selMode = false; selAnchor = -1
             viewMode = if (viewMode == 0) 2 else 0
             renderBody()
         }
-        b.addView(menuBtn, mgn(ll(dp(44), -1), 2))
+        b.addView(menuBtn, mgn(ll(dp(TB_W), -1), 2))
         if (sugg.size == 3 && viewMode == 0) {   // the suggestion bar is always on
             sugg.forEachIndexed { i, s ->
                 val tv = TextView(this)
@@ -679,12 +684,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             if (chips > 0) b.addView(View(this), ll(0, -1, 1f))
         }
         if (chips == 0) {
-            prefs.order().forEach { id ->
-                if (prefs.opt("tb", id) && !(id == "resize" && prefs.floating)) {
-                    val v = pill(ICON[id] ?: Icons.GRID)
-                    v.setOnClickListener { runOpt(id) }
-                    b.addView(v, mgn(ll(0, -1, 1f), 2))
-                }
+            val shown = prefs.order().filter { id -> prefs.opt("tb", id) && !(id == "resize" && prefs.floating) }
+            // every button has the same precise width; the width that is left over stays empty at the right
+            val room = panelW() - dp(TB_W + 4)
+            val pw = if (shown.isEmpty()) dp(TB_W) else minOf(dp(TB_W), room / shown.size - dp(4)).coerceAtLeast(dp(20))
+            shown.forEach { id ->
+                val v = pill(ICON[id] ?: Icons.GRID)
+                v.setOnClickListener { runOpt(id) }
+                b.addView(v, mgn(ll(pw, -1), 2))
             }
         }
     }
@@ -778,7 +785,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     )
 
     // like Gboard: a rounded tile with the icon, the name under it
-    private fun menuTile(icon: Int, label: String, w: Int, h: Int): LinearLayout {
+    private fun menuTile(icon: Int, label: String, w: Int, h: Int, cellW: Int = w): LinearLayout {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.gravity = Gravity.CENTER_HORIZONTAL
@@ -793,7 +800,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         tv.gravity = Gravity.CENTER
         tv.setSingleLine()
         tv.setPadding(0, dp(1), 0, 0)
-        col.addView(tv, ll(w, -2))
+        col.addView(tv, ll(cellW, -2))   // the name keeps the old cell width
         return col
     }
 
@@ -859,7 +866,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val bodyH = body?.layoutParams?.height ?: bodyHeight()
         val maxH = (bodyH - dp(6)) / rows - dp(6) - dp(15)    // the name sits under the tile
         val maxW = (panelW() - dp(24)) / per - dp(6)
-        val tileW = minOf(dp(110), maxW, maxH * 4 / 3).coerceAtLeast(dp(56))
+        val cellW = minOf(dp(110), maxW, maxH * 4 / 3).coerceAtLeast(dp(56))
+        val tileW = (cellW * MENU_SCALE).toInt()
         val tileH = tileW * 3 / 4
         var i = 0
         for (r in 0 until rows) {
@@ -875,9 +883,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     "float" -> if (prefs.floating) "Floating: on" else "Floating: off"
                     else -> SHORT[id] ?: id
                 }
-                val t = menuTile(ICON[id] ?: Icons.GRID, label, tileW, tileH)
+                val t = menuTile(ICON[id] ?: Icons.GRID, label, tileW, tileH, cellW)
                 t.setOnClickListener { runOpt(id) }
-                row.addView(t, mgn(ll(tileW, -2), 3))
+                row.addView(t, mgn(ll(cellW, -2), 3))
             }
             i += cnt
             if (cnt > 0) col.addView(row, ll(-1, 0, 1f))
@@ -1080,7 +1088,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val ps = textTile("Paste", pal.special, pal.specialFg); ps.setOnClickListener { doPaste() }
         val sa = textTile("Select all", pal.special, pal.specialFg); sa.setOnClickListener { selectAll() }
         val bk = iconOnly(Icons.DEL, pal.special, pal.specialFg); rep(bk) { onDelete() }
-        val items = listOf<View>(cut, cp, ps, sa, bk)
+        // right column, top to bottom: Backspace, Cut, Copy, Paste, Select all. Their backgrounds are 4/5 of the cell; the touch area stays full.
+        fun shrink(v: View, c: Int): View { v.background = FracBg(c, 12f * dm.density, 0.1f, 0.1f); return v }
+        val items = listOf(bk, cut, cp, ps, sa).map { shrink(it, pal.special) }
         val bodyH = body?.layoutParams?.height ?: bodyHeight()
         val cramped = bodyH / 5 < dp(38)        // too tight for one column: two columns of equal buttons
         val cols = LinearLayout(this)
@@ -1092,7 +1102,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             for (r in 0 until per) colV.addView(items.getOrNull(c * per + r) ?: View(this), mgn(ll(-1, 0, 1f), 2))
             cols.addView(colV, ll(0, -1, 1f))
         }
-        main.addView(pad, ll(0, -1, 3f))
+        // the whole joystick is 4/5 of its old size, centred in its place
+        val padBox = LinearLayout(this)
+        padBox.orientation = LinearLayout.HORIZONTAL
+        padBox.addView(View(this), ll(0, -1, 0.1f)); padBox.addView(pad, ll(0, -1, 0.8f)); padBox.addView(View(this), ll(0, -1, 0.1f))
+        val joy = LinearLayout(this)
+        joy.orientation = LinearLayout.VERTICAL
+        joy.addView(View(this), ll(-1, 0, 0.1f)); joy.addView(padBox, ll(-1, 0, 0.8f)); joy.addView(View(this), ll(-1, 0, 0.1f))
+        main.addView(joy, ll(0, -1, 3f))
         val colLp = ll(0, -1, if (cramped) 2.4f else 1.5f)
         colLp.leftMargin = dp(8)
         main.addView(cols, colLp)

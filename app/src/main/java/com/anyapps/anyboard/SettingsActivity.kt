@@ -324,6 +324,7 @@ class SettingsActivity : Activity() {
             if (requestCode == 11) {
                 contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 prefs.put("backup_uri", u.toString())
+                Backup.restoreOnce(this)   // if the chosen file already holds pins, take them back before anything is written into it
                 backupNow()
             } else if (requestCode == 12) {
                 toast(contentResolver.openInputStream(u)?.use { Backup.read(this, it) } ?: "Could not read the file")

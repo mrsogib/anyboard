@@ -71,10 +71,10 @@ object Icons {
                 for (dx in listOf(-0.5f, 0.5f)) for (dy in listOf(-0.5f, 0.5f)) rect(dx - 0.4f, dy - 0.4f, dx + 0.4f, dy + 0.4f, 0.15f)
             }
             IBEAM -> {
-                line(0f, -0.6f, 0f, 0.6f); line(-0.28f, -0.6f, 0.28f, -0.6f); line(-0.28f, 0.6f, 0.28f, 0.6f)
+                line(0f, -0.9f, 0f, 0.9f); line(-0.3f, -0.9f, 0.3f, -0.9f); line(-0.3f, 0.9f, 0.3f, 0.9f)
                 fill()
-                poly(true, -0.95f, 0f, -0.55f, -0.32f, -0.55f, 0.32f)
-                poly(true, 0.95f, 0f, 0.55f, -0.32f, 0.55f, 0.32f)
+                poly(true, -0.95f, 0f, -0.5f, -0.4f, -0.5f, 0.4f)
+                poly(true, 0.95f, 0f, 0.5f, -0.4f, 0.5f, 0.4f)
             }
             KBD -> {
                 rect(-1f, -0.65f, 1f, 0.65f, 0.18f)
@@ -84,28 +84,28 @@ object Icons {
                 line(-0.45f, 0.38f, 0.45f, 0.38f)
             }
             CLIP -> {
-                rect(-0.7f, -0.75f, 0.7f, 0.95f, 0.15f)
+                rect(-0.85f, -0.7f, 0.85f, 0.9f, 0.15f)
                 fill()
-                rect(-0.38f, -0.98f, 0.38f, -0.55f, 0.12f)
+                rect(-0.45f, -0.9f, 0.45f, -0.5f, 0.12f)
                 stroke()
-                line(-0.4f, -0.05f, 0.4f, -0.05f); line(-0.4f, 0.3f, 0.4f, 0.3f); line(-0.4f, 0.65f, 0.1f, 0.65f)
+                line(-0.5f, -0.05f, 0.5f, -0.05f); line(-0.5f, 0.3f, 0.5f, 0.3f); line(-0.5f, 0.65f, 0.15f, 0.65f)
             }
             MIC -> {
                 fill()
-                rect(-0.3f, -0.95f, 0.3f, 0.25f, 0.3f)
+                rect(-0.3f, -0.9f, 0.3f, 0.2f, 0.3f)
                 stroke()
-                rf.set(cx - 0.62f * s, cy - 0.5f * s, cx + 0.62f * s, cy + 0.55f * s)
+                rf.set(cx - 0.62f * s, cy - 0.5f * s, cx + 0.62f * s, cy + 0.5f * s)
                 c.drawArc(rf, 0f, 180f, false, p)
-                line(0f, 0.55f, 0f, 0.95f); line(-0.35f, 0.95f, 0.35f, 0.95f)
+                line(0f, 0.5f, 0f, 0.9f); line(-0.35f, 0.9f, 0.35f, 0.9f)
             }
             GEAR -> {
-                c.drawCircle(cx, cy, s * 0.6f, p)
-                c.drawCircle(cx, cy, s * 0.22f, p)
+                c.drawCircle(cx, cy, s * 0.54f, p)
+                c.drawCircle(cx, cy, s * 0.2f, p)
                 fill()
                 for (i in 0 until 8) {
                     c.save()
                     c.rotate(i * 45f, cx, cy)
-                    rf.set(cx - 0.13f * s, cy - 1.0f * s, cx + 0.13f * s, cy - 0.66f * s)
+                    rf.set(cx - 0.12f * s, cy - 0.9f * s, cx + 0.12f * s, cy - 0.6f * s)
                     c.drawRoundRect(rf, 0.05f * s, 0.05f * s, p)
                     c.restore()
                 }
@@ -119,25 +119,25 @@ object Icons {
                 c.drawCircle(cx - 0.2f * s, cy + 0.3f * s, s * 0.12f, p)
             }
             ONEHAND -> {
-                rect(-0.5f, -0.95f, 0.5f, 0.95f, 0.15f)
+                rect(-0.5f, -0.9f, 0.5f, 0.9f, 0.15f)
                 line(-0.2f, 0f, 0.2f, 0f)
                 poly(false, 0.02f, -0.22f, 0.24f, 0f, 0.02f, 0.22f)
             }
             RESIZE -> {
-                line(-0.7f, 0.7f, 0.7f, -0.7f)
-                poly(false, 0.7f, -0.2f, 0.7f, -0.7f, 0.2f, -0.7f)
-                poly(false, -0.7f, 0.2f, -0.7f, 0.7f, -0.2f, 0.7f)
+                line(-0.9f, 0.9f, 0.9f, -0.9f)
+                poly(false, 0.9f, -0.3f, 0.9f, -0.9f, 0.3f, -0.9f)
+                poly(false, -0.9f, 0.3f, -0.9f, 0.9f, -0.3f, 0.9f)
             }
             FLOAT -> {
-                rect(-1f, -0.8f, 1f, 0.35f, 0.18f)
+                rect(-1f, -0.9f, 1f, 0.3f, 0.18f)
                 fill()
-                for (r in 0..1) for (k in 0..3) c.drawCircle(cx + (-0.6f + k * 0.4f) * s, cy + (-0.5f + r * 0.3f) * s, s * 0.07f, p)
+                for (r in 0..1) for (k in 0..3) c.drawCircle(cx + (-0.6f + k * 0.4f) * s, cy + (-0.6f + r * 0.3f) * s, s * 0.07f, p)
                 stroke()
-                line(-0.45f, 0.08f, 0.45f, 0.08f)
-                line(-0.8f, 0.82f, 0.8f, 0.82f)
+                line(-0.45f, 0.02f, 0.45f, 0.02f)
+                line(-0.8f, 0.9f, 0.8f, 0.9f)
             }
             LIST -> {
-                rect(-0.85f, -0.85f, 0.85f, 0.85f, 0.15f)
+                rect(-0.9f, -0.9f, 0.9f, 0.9f, 0.15f)
                 fill()
                 for (r in 0..2) {
                     c.drawCircle(cx - 0.5f * s, cy + (-0.45f + r * 0.45f) * s, s * 0.08f, p)
@@ -201,4 +201,19 @@ class IconView(ctx: Context, var iconId: Int, var color: Int, var bgColor: Int =
         }
         Icons.draw(c, iconId, w / 2, h / 2, minOf(w, h) * scale, color)
     }
+}
+
+/** A rounded background painted smaller than its view: fx / fy = share of the width / height left free on each side. The view keeps its full touch area and its content is not squeezed. */
+class FracBg(private val color: Int, private val radius: Float, private val fx: Float, private val fy: Float) : android.graphics.drawable.Drawable() {
+    private val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = this@FracBg.color }
+    private val r = RectF()
+    override fun draw(c: Canvas) {
+        val b = bounds
+        r.set(b.left + b.width() * fx, b.top + b.height() * fy, b.right - b.width() * fx, b.bottom - b.height() * fy)
+        c.drawRoundRect(r, radius, radius, bp)
+    }
+    override fun setAlpha(a: Int) { bp.alpha = a; invalidateSelf() }
+    override fun setColorFilter(f: android.graphics.ColorFilter?) { bp.colorFilter = f; invalidateSelf() }
+    @Suppress("DEPRECATION")
+    override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
 }

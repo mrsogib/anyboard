@@ -37,15 +37,18 @@ object Backup {
     /** Writes the pins file to every place that is set up. Returns a short description of where it went. */
     fun sync(ctx: Context): String? {
         val clips = Store.read(ctx)
+        // Until the old pins file has been read once (restoreOnce), the shared / chosen files are never overwritten:
+        // a fresh install has no pins yet and would replace the saved ones with an empty list.
+        val safe = Prefs(ctx).b("restored", false)
         var where: String? = null
-        if (canAuto(ctx)) try {
+        if (safe && canAuto(ctx)) try {
             val f = autoFile()
             f.parentFile?.mkdirs()
             f.outputStream().use { write(clips, it) }
             where = f.absolutePath
         } catch (e: Exception) {
         }
-        chosenUri(ctx)?.let { u ->
+        if (safe) chosenUri(ctx)?.let { u ->
             try {
                 val os = try { ctx.contentResolver.openOutputStream(u, "wt") } catch (e: Exception) { ctx.contentResolver.openOutputStream(u, "w") }
                 os?.use { write(clips, it) }
@@ -82,8 +85,11 @@ object Backup {
         val clips = Store.read(ctx)
         var texts = 0
         var imgs = 0
-        val r = inp.bufferedReader(Charsets.UTF_8)
-        val head = r.readLine() ?: return "The file is empty"
+        // split on \n only (not on \r), so a text that contains \r\n is restored exactly as it was saved
+        val lines = inp.bufferedReader(Charsets.UTF_8).readText().split("\n").toMutableList()
+        if (lines.isNotEmpty() && lines.last().isEmpty()) lines.removeAt(lines.size - 1)   // the newline after the last line
+        if (lines.isEmpty()) return "The file is empty"
+        val head = lines[0].trimStart('\uFEFF').trimEnd('\r')
         if (!head.startsWith("ANYBOARD-")) return "This is not an AnyBoard pins file"
         var ts = 0L
         var body: ArrayList<String>? = null
@@ -95,10 +101,11 @@ object Backup {
             val old = clips.firstOrNull { it.kind == 0 && it.data == t }
             if (old == null) { clips.add(Clip(ts, true, 0, t)); texts++ } else old.pin = true
         }
-        r.forEachLine { line ->
+        for (i in 1 until lines.size) {
+            val line = lines[i]
             if (line.startsWith(MARK)) {
                 finishText()
-                val p = line.substring(MARK.length).split(' ', limit = 3)
+                val p = line.substring(MARK.length).trimEnd('\r').split(' ', limit = 3)
                 if (p[0] == "TEXT") { ts = p.getOrNull(1)?.toLongOrNull() ?: System.currentTimeMillis(); body = ArrayList() }
                 else if (p[0] == "IMAGE" && p.size == 3) {
                     if (clips.none { it.kind == 1 && it.data == p[2] }) {
