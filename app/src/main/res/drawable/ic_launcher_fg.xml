@@ -1,17 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  App icon: the keyboard drawing from keyboard.svg (the same artwork as Icons.KBD, 24 x 24 units, stroke 1.5, round caps).
+  The group scales it x2.4 and centres it, so it is about 52 dp wide: inside the 66 dp safe zone of an adaptive icon.
+  OLD (replaced): a glyph made of filled rounded squares (a stylised key grid).
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- glyph scaled to 62% so the icon has more breathing room -->
     <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:scaleX="0.62"
-        android:scaleY="0.62">
+        android:scaleX="2.4"
+        android:scaleY="2.4"
+        android:translateX="25.2"
+        android:translateY="25.2">
+        <!-- outline (open on the top edge between x = 12 and x = 16, as in the svg) -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#F2FFFFFF"
+            android:strokeWidth="1.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M16,5 C18.8284,5 20.2426,5 21.1213,5.87868 C22,6.75736 22,8.17157 22,11 L22,13 C22,15.8284 22,17.2426 21.1213,18.1213 C20.2426,19 18.8284,19 16,19 L8,19 C5.17157,19 3.75736,19 2.87868,18.1213 C2,17.2426 2,15.8284 2,13 L2,11 C2,8.17157 2,6.75736 2.87868,5.87868 C3.75736,5 5.17157,5 8,5 L12,5" />
+        <!-- space bar -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#F2FFFFFF"
+            android:strokeWidth="1.5"
+            android:strokeLineCap="round"
+            android:pathData="M7,16 L17,16" />
+        <!-- ten key dots, radius 1 -->
         <path
             android:fillColor="#F2FFFFFF"
-            android:pathData="M29.55,33 h5.4 a2.8,2.8 0 0 1 2.8,2.8 v5.4 a2.8,2.8 0 0 1 -2.8,2.8 h-5.4 a2.8,2.8 0 0 1 -2.8,-2.8 v-5.4 a2.8,2.8 0 0 1 2.8,-2.8 z M44.05,33 h5.4 a2.8,2.8 0 0 1 2.8,2.8 v5.4 a2.8,2.8 0 0 1 -2.8,2.8 h-5.4 a2.8,2.8 0 0 1 -2.8,-2.8 v-5.4 a2.8,2.8 0 0 1 2.8,-2.8 z M58.55,33 h5.4 a2.8,2.8 0 0 1 2.8,2.8 v5.4 a2.8,2.8 0 0 1 -2.8,2.8 h-5.4 a2.8,2.8 0 0 1 -2.8,-2.8 v-5.4 a2.8,2.8 0 0 1 2.8,-2.8 z M73.05,33 h5.4 a2.8,2.8 0 0 1 2.8,2.8 v5.4 a2.8,2.8 0 0 1 -2.8,2.8 h-5.4 a2.8,2.8 0 0 1 -2.8,-2.8 v-5.4 a2.8,2.8 0 0 1 2.8,-2.8 z M36.8,47.5 h5.4 a2.8,2.8 0 0 1 2.8,2.8 v5.4 a2.8,2.8 0 0 1 -2.8,2.8 h-5.4 a2.8,2.8 0 0 1 -2.8,-2.8 v-5.4 a2.8,2.8 0 0 1 2.8,-2.8 z M51.3,47.5 h5.4 a2.8,2.8 0 0 1 2.8,2.8 v5.4 a2.8,2.8 0 0 1 -2.8,2.8 h-5.4 a2.8,2.8 0 0 1 -2.8,-2.8 v-5.4 a2.8,2.8 0 0 1 2.8,-2.8 z M65.8,47.5 h5.4 a2.8,2.8 0 0 1 2.8,2.8 v5.4 a2.8,2.8 0 0 1 -2.8,2.8 h-5.4 a2.8,2.8 0 0 1 -2.8,-2.8 v-5.4 a2.8,2.8 0 0 1 2.8,-2.8 z M39.5,62 h29 a5.5,5.5 0 0 1 5.5,5.5 v0 a5.5,5.5 0 0 1 -5.5,5.5 h-29 a5.5,5.5 0 0 1 -5.5,-5.5 v-0 a5.5,5.5 0 0 1 5.5,-5.5 z" />
+            android:pathData="M5,9 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M5,12 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M8,9 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M8,12 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M11,9 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M11,12 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M14,9 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M14,12 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M17,9 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0 M17,12 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0" />
     </group>
 </vector>

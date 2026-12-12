@@ -2,7 +2,7 @@
 
 A custom Android keyboard (IME) written in Kotlin with no third-party dependencies. It is built for people who type English and Bangla every day and want a Gboard-style toolbar and menu with full control over the layouts, the dictionary and the editing tools.
 
-- Package: `com.anyapps.anyboard`, minSdk 23, targetSdk 34, version 0.2
+- Package: `com.anyapps.anyboard`, minSdk 23, targetSdk 34, version 0.3
 - All icons are drawn with Canvas (`Icons.kt`); there are no image assets.
 - Debug APK is built by GitHub Actions (`.github/workflows/build.yml`: `gradle assembleDebug`, artifact `AnyBoard-debug`). It runs on every push or by hand.
 
@@ -26,17 +26,17 @@ Long-press Space to switch between the modes. The toolbar above the keys gives o
 | `KeyboardView.kt` | Draws the keys, touch handling, long-press popups, key preview, haptics; plus `GateLayout` and `CornerView` (floating-mode grips) |
 | `Layouts.kt` | Rows and keys for English / Bijoy / Avro and the symbol plate. `ext = true` means the strip under the keys also counts as that key |
 | `Icons.kt` | Canvas icons, `IconView`, and `FracBg` (a background painted smaller than its view) |
-| `Dict.kt` | Built-in dictionary plus user files (`english.txt`, `bijoy.txt`, `avro.txt`; each line `typed = corrected`) |
+| `Dict.kt` | Built-in word lists plus ONE user file, `anyboard_learned.txt` (sections `[English]` and `[Bangla]`, shared by Bijoy and Avro; each line `typed = right`, a bare word = a correct word). Indexed lookups, auto-correct, learning on the go |
 | `Avro.kt`, `KeyMap.kt`, `KeyMapActivity.kt` | Phonetic engine and the "key map / learn" screen |
-| `Prefs.kt`, `SettingsActivity.kt` | Settings (9 sections: set up, typing, dictionary files, feedback, look, size and spacing, toolbar and menu, voice typing, pinned items file) |
+| `Prefs.kt`, `SettingsActivity.kt` | Settings (9 sections: set up, typing, words and files, feedback, look, size and spacing, toolbar and menu, voice typing, pinned items file) |
 | `Store.kt`, `Backup.kt`, `PinProvider.kt` | Clipboard history, pinned items, backup file `AnyBoard/anyboard_pins.txt`, image sharing |
 | `VoiceActivity.kt`, `PermActivity.kt` | Voice fallback (Google speech input) and the photo-permission prompt |
-| `assets/` | `en_words.txt` (about 82,600 words), `bn_words.txt` (about 3,600), `en_autocorrect.txt`, `bn_autocorrect.txt` |
+| `assets/` | `en_words.txt` (about 8,750 everyday words and their forms, most common first: the line number is the rank), `bn_words.txt` (about 3,600), `en_autocorrect.txt`, `bn_autocorrect.txt` (first-run seed of the learned-words file) |
 
 ## Layout and sizing rules (read before touching the UI)
 
-- **One bar height.** `barH()` (Settings → Bar height, 20–48 dp, default 32) is the height of the toolbar row, the empty row under the keys in regular mode, and the grip row in floating mode. `build()` reads it once into `barPx` and uses that same value for both, so they cannot drift apart. The upper half of the bottom row still acts as Space / Enter / ?123 (`KeyboardView.keyAt`).
-- **Body height** = key rows (50 dp × Keyboard height %, ×0.8 in landscape) + `barH()`. Plates fill the whole body.
+- **Bar height.** `barH()` (Settings → Bar height, 20–48 dp, default 32) is the height of the empty row under the keys in regular mode and of the grip row in floating mode. The TOOLBAR above the keys is `toolH()` = 1.1 × `barH()` (`TOOLBAR_RATIO`), in regular and floating mode and while resizing the floating keyboard. The upper half of the bottom row still acts as Space / Enter / ?123 (`KeyboardView.keyAt`).
+- **Body height** = key rows (50 dp × Keyboard height %, ×0.8 in landscape) + `barH()` (the bottom row). Plates fill the whole body; the toolbar is outside it.
 - **Floating mode** keeps the regular portrait proportions and only scales with width (`floatRatio()`).
 - Shift tapped on purpose ("power"): z x c v y get undo / copy / paste / redo on hold, the number row shows symbols, Space becomes Clipboard.
 
@@ -89,3 +89,23 @@ gradle assembleDebug        # needs JDK 17, Gradle 8.7
 # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 Or push to GitHub and download the `AnyBoard-debug` artifact. Enable the keyboard in Android settings (Languages & input → On-screen keyboard) and open the AnyBoard app for Settings.
+
+
+### Session of 12 Dec 2026
+Done on request (the owner asked for each of these; nothing else was changed on purpose):
+- **Symbol plate** now follows the owner's sketch. Row 3: `~ ; √ - = [ ] { } ∆` (`:` behind `;`, `_ — –` behind `-`, `+ ≠ ≈ ±` behind `=`). Row 4: `" ' ° © < > \ / ?`. Letter keys carry the symbol at the same position (q..p = row 3, a..l = row 4; z x c v b n m none). Table: `Layouts.SYM`.
+- **Hold labels**: x says "cut", a says "all" (the behaviour was already cut / select all). Commented in `Layouts.HOLD` and `AnyBoardService.onHold` so nobody "fixes" it. Hold action 4 (clipboard) was removed: the clipboard opens from the toolbar icon or Shift + long-press Space.
+- **Digits (1 to 0) have no long-press popup** any more (the fractions and powers are gone).
+- **Dictionary rewritten.** Built-in English list: about 8,750 common words and their forms (was 82,600). One user file `anyboard_learned.txt` replaces `english.txt`, `bijoy.txt`, `avro.txt`; its top lines explain the format. The file is re-read each time the keyboard appears and REPLACES what is in memory, so a deleted line is forgotten. Lookups: sorted arrays + binary search (completions), first letter + length buckets (spelling fixes), first + last letter buckets (glide typing), hash sets (is it known), per-thread distance buffers.
+- **Learning**: a fix from the suggestion bar, a tap on the typed (left) suggestion, Backspace right after an auto-correction, or the same unknown word typed 3 times (6 if it looks like a typo; counts kept in `seen_words.txt`) teaches the word. Auto-correct never touches a mid-sentence Capitalised word (names) or ALL-CAPS words.
+- **Typing flow**: `word ,` becomes `word, ` and a double space after a word becomes `. ` (not in password / e-mail / web-address fields). Backspace undoes an auto-correction.
+- **Suggestion bar**: a down arrow at the right end opens a list of up to 10 more matches (`viewMode 8`, `moreView()`).
+- **Space long-press menu** has an Auto-correct switch (same setting as in Settings).
+- **Select plate**: double tap Left / Right = jump by word, double tap Up / Down = jump to the previous / next Enter; with Select on, the selection stretches (`wordJump`, `paragraphJump`).
+- **Clipboard plate**: text cards sit in two columns and each goes under the shorter column (no gaps); each card is as wide as its text. The image tray shows pinned pictures first, then up to 10 recent screenshots (last 24 h). The screenshot lookup runs on a background thread, only the thumbnails on screen are decoded, the thumbnail cache is a 12-entry LRU. Pinned pictures are listed newest first, also after a restore.
+- **Toolbar** is 1.1 x the bottom row. Its icons have no background by default: an icon gets one while its plate / mode is on (clipboard, select, floating, one-hand, theme, resize, emoji, menu) and while it is pressed.
+- **Shared helpers**: `roundedBg()` (was `rr()` in the service and `pill()` in the key view); `panelW()` is used everywhere (refreshBar repeated it). Duplicate Avro / Bijoy dot-key branches merged (the Bangla full stop stays on the key).
+- **Failures are logged** (`Log.w`, tag `AnyBoard...`) instead of swallowed; if saving the clipboard list fails the user gets one toast and the old file stays.
+- **App icon** is the keyboard drawing from `keyboard.svg` (`res/drawable/ic_launcher_fg.xml`); `Icons.kt` is the owner's newer version with the same drawing.
+
+Not compiled in the authoring environment (no Kotlin compiler there): build with GitHub Actions and report errors.

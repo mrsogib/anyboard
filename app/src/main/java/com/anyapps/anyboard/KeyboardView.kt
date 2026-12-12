@@ -1,5 +1,6 @@
 package com.anyapps.anyboard
 
+import android.util.Log
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -73,7 +74,13 @@ class KeyboardView(ctx: Context) : View(ctx) {
 
     // shift state, set by the service
     var upper = false   // letters are capital right now
-    var power = false   // Shift was tapped on purpose: z x c v y get edit powers, number row shows symbols, space = clipboard
+    /**
+     * "Power" mode: Shift was TAPPED on purpose (a capital from auto-caps or Shift lock does not count). In it:
+     * the long-press ACTIONS of z x c v y a work (undo, cut, copy, paste, redo, select all; each key shows its word), the
+     * number row shows its symbols, and Space is labelled "Clipboard" (long-press it to open the clipboard).
+     * It ends after the next key, or when Shift is tapped again.
+     */
+    var power = false
     var lock = false    // continuous caps
     var sym = false     // number row shows its symbols
 
@@ -129,10 +136,10 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private var pv: PopupWindow? = null
     private var pvText: TextView? = null
 
-    private val longRun = Runnable { try { onLong() } catch (e: Throwable) { } }
+    private val longRun = Runnable { try { onLong() } catch (e: Throwable) { Log.w("AnyBoard", "onHold failed", e) } }
     private val delRun = object : Runnable {
         override fun run() {
-            try { listener?.onDelete() } catch (e: Throwable) { }
+            try { listener?.onDelete() } catch (e: Throwable) { Log.w("AnyBoard", "run failed", e) }
             handler.postDelayed(this, 55)
         }
     }
@@ -173,6 +180,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     }
 
     // z x c v y: edit powers only while Shift was tapped on purpose
+    /** The long-press action that is live for this key right now: letters only, and only in power mode (Enter's is always live). */
     private fun effHold(k: Key): Int = if (k.type == T_CHAR && power) k.hold else 0
 
     private fun effAlts(k: Key): List<String> {
@@ -183,6 +191,11 @@ class KeyboardView(ctx: Context) : View(ctx) {
         return k.altList
     }
 
+    /**
+     * Which key a touch belongs to. Above the bottom strip: the NEAREST key (so a touch in a gap still types something).
+     * In the strip under the last row (the empty bottom row): only its upper half counts, and only under keys marked `ext`
+     * (Space, Enter, ?123 / ABC), so the bottom row can look like toolbar-height empty space and still be easy to hit.
+     */
     private fun keyAt(x: Float, y: Float): Int {
         val rowsBottom = height - bottomPad
         if (y > rowsBottom) {
@@ -261,7 +274,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
             if (eh != 0) {
                 tp.textSize = 9f * d
                 tp.color = faded(pal.text)
-                c.drawText(when (eh) { 1 -> "undo"; 2 -> "copy"; 3 -> "paste"; else -> "redo" }, kr.centerX(), kr.top + 11f * d, tp)
+                // the little word above a key in "power" mode names its long-press action (see Key.hold)
+                c.drawText(when (eh) { 1 -> "undo"; 2 -> "copy"; 3 -> "paste"; 5 -> "redo"; 7 -> "all"; 8 -> "cut"; else -> "" }, kr.centerX(), kr.top + 11f * d, tp)
             } else {
                 val h = effAlts(k).firstOrNull()
                 if (h != null && h != k.shown(upper, sym)) {
@@ -275,9 +289,9 @@ class KeyboardView(ctx: Context) : View(ctx) {
 
     private fun buzz() {
         if (vibrateOn && vibStrength > 0 && !Haptics.pulse(vib, vibStrength)) {
-            try { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING) } catch (e: Exception) { }
+            try { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING) } catch (e: Exception) { Log.w("AnyBoard", "buzz failed", e) }
         }
-        if (soundOn && soundStrength > 0) try { am.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, soundStrength / 100f) } catch (e: Exception) { }
+        if (soundOn && soundStrength > 0) try { am.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, soundStrength / 100f) } catch (e: Exception) { Log.w("AnyBoard", "buzz failed", e) }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -295,7 +309,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             }
         } catch (t: Throwable) {
             // never let one bad touch close the keyboard
-            try { cancelAll() } catch (x: Throwable) { }
+            try { cancelAll() } catch (x: Throwable) { Log.w("AnyBoard", "onTouchEvent failed", x) }
         }
         return true
     }
@@ -438,12 +452,9 @@ class KeyboardView(ctx: Context) : View(ctx) {
         reset()
     }
 
-    private fun pill(color: Int, radius: Float): GradientDrawable {
-        val g = GradientDrawable()
-        g.setColor(color)
-        g.cornerRadius = radius
-        return g
-    }
+    // OLD (replaced): a private pill(color, radius) lived here. It did the same job as the service's rr(), so both now use
+    // the shared top-level roundedBg() at the end of this file. Kept as a call so the code below reads the same.
+    private fun pill(color: Int, radius: Float): GradientDrawable = roundedBg(color, radius)
 
     private fun selectAlt(i: Int) {
         altCells.getOrNull(altSel)?.let { it.background = null; it.setTextColor(pal.text) }
@@ -519,7 +530,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     }
 
     private fun dismissAlt() {
-        try { altPop?.dismiss() } catch (e: Exception) { }
+        try { altPop?.dismiss() } catch (e: Exception) { Log.w("AnyBoard", "dismissAlt failed", e) }
         altPop = null
     }
 
@@ -548,11 +559,18 @@ class KeyboardView(ctx: Context) : View(ctx) {
     }
 
     private fun hidePreview() {
-        try { pv?.dismiss() } catch (e: Exception) { }
+        try { pv?.dismiss() } catch (e: Exception) { Log.w("AnyBoard", "hidePreview failed", e) }
     }
 }
 
-/** Resize grip for a bottom corner of the floating keyboard: three short diagonal lines. */
+/** Rounded-rectangle background (radius in pixels). Shared by the keyboard view and the service. */
+fun roundedBg(color: Int, radiusPx: Float): GradientDrawable {
+    val g = GradientDrawable()
+    g.setColor(color)
+    g.cornerRadius = radiusPx
+    return g
+}
+
 /** Reports where a touch starts (screen position) before the children see it. */
 class GateLayout(ctx: Context) : FrameLayout(ctx) {
     var onDown: ((Float, Float) -> Unit)? = null
@@ -562,6 +580,7 @@ class GateLayout(ctx: Context) : FrameLayout(ctx) {
     }
 }
 
+/** Resize grip for a bottom corner of the floating keyboard: three short diagonal lines. */
 class CornerView(ctx: Context, private val left: Boolean, private val col: Int) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE

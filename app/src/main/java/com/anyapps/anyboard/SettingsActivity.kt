@@ -31,7 +31,6 @@ class SettingsActivity : Activity() {
     private lateinit var s2: TextView
     private lateinit var s4: TextView
     private lateinit var s5: TextView
-    private lateinit var s6: TextView
     private lateinit var s7: TextView
     private lateinit var root: LinearLayout
     private var card: LinearLayout? = null
@@ -168,7 +167,7 @@ class SettingsActivity : Activity() {
         card?.addView(et, lp(8, 0))
 
         section("2 · Typing")
-        sw("Auto-correct", "autocorrect", true, "Fixes a word when you press Space, using your dictionary files. Backspace puts back what you typed. The suggestion bar is always on.")
+        sw("Auto-correct", "autocorrect", true, "Fixes a word when you press Space, using your learned-words file and the built-in word list. Names (a Capitalised word in the middle of a sentence) and ALL-CAPS words are left alone. Backspace right after a fix puts back what you typed and teaches the keyboard that word. You can also switch this on or off from the menu that opens when you hold the Space bar. The suggestion bar is always on.")
         sw("Swipe typing (English)", "swipe", true)
         sw("Number row", "numrow", true)
         sw("Key preview popup", "preview", true)
@@ -177,16 +176,16 @@ class SettingsActivity : Activity() {
         sw("Bijoy", "show_bijoy", true)
         note("English is always there.")
 
-        section("3 · Dictionary files")
-        note("One file each for English, Bijoy and Avro. Each line is  typed = corrected.  These hold your own corrections; words you type are no longer added to them by themselves.")
-        s6 = TextView(this)
-        s6.textSize = 12f
-        card?.addView(s6)
-        btn("Reload the dictionary files after editing") { Dict.get(this).reloadUser(); toast("Reloaded") }
-        btn("Forget learned words (keeps your corrections)") { Dict.get(this).clearLearned(); toast("Done") }
+        section("3 · Words and files")
+        note("Which file is used for what:")
+        note("1. anyboard_learned.txt = YOUR words and corrections. Sections: [English] for the English keyboard, [Bangla] for Bijoy and Avro together (both type the same Bangla words). A line  typed = right  replaces what you typed (teh = the, bngl = bangla). A word on its own line means \"this word is correct\": it is never changed and it is suggested. The top of the file explains this again.")
+        note("It grows by itself when you fix a word from the suggestion bar, tap the typed (left) suggestion, press Backspace right after an auto-correction, or type the same new word a few times. Edit it here or with any file editor: it is read again every time the keyboard appears, and a line you delete is forgotten.")
+        note("2. anyboard_pins.txt = your pinned texts and the places of your pinned pictures. It is rewritten every time you pin or unpin (see the backup part below).")
+        note("3. The built-in lists are inside the app and cannot be edited: about 9,000 common English words with their forms, and the Bangla words. Anything missing there is yours to teach.")
+        btn("Read the learned-words file again now") { Dict.get(this).loadLearned(); toast("Reloaded") }
+        btn("Forget words the keyboard learned (keeps your corrections)") { Dict.get(this).clearLearned(); toast("Done") }
 
-        sub("Learned words")
-        note("One separate file:  typed = actual word  (a mistake or a short form like  bngl = bangla). It grows when you fix a word from the suggestion bar, and you can edit it here or with any file editor.")
+        sub("Learned words file")
         s7 = TextView(this)
         s7.textSize = 12f
         card?.addView(s7)
@@ -376,7 +375,6 @@ class SettingsActivity : Activity() {
             chosen -> "✓ File saved in the place you chose. (Allow file access to also keep a copy in AnyBoard/)"
             else -> "Not safe from uninstall yet: allow file access, or choose a place."
         }
-        s6.text = "Folder: " + Dict.get(this).folderPath()
         val lc = prefs.s("learned_uri", "").isNotEmpty()
         s7.text = "File: " + Dict.get(this).learnedPath() + (if (lc) "\n✓ also saved in the place you chose" else "") +
             (if (!Backup.canAuto(this) && !lc) "\nNot safe from uninstall: allow file access (section 9) or choose a place." else "")

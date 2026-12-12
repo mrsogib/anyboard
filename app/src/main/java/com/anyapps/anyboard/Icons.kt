@@ -42,6 +42,58 @@ object Icons {
     private val path = Path()
     private val rf = RectF()
 
+    // ---- keyboard icon (from keyboard.svg, viewBox 24 x 24, stroke 1.5, round caps)
+    // The drawing spans x 1.25..22.75 and y 4.25..19.75 (outline + half a stroke): 21.5 x 15.5 units, centre (12, 12).
+    private const val KBD_W = 21.5f
+    private const val KBD_H = 15.5f
+
+    private val kbdOutline = Path().apply {
+        moveTo(16f, 5f)
+        cubicTo(18.8284f, 5f, 20.2426f, 5f, 21.1213f, 5.87868f)
+        cubicTo(22f, 6.75736f, 22f, 8.17157f, 22f, 11f)
+        lineTo(22f, 13f)
+        cubicTo(22f, 15.8284f, 22f, 17.2426f, 21.1213f, 18.1213f)
+        cubicTo(20.2426f, 19f, 18.8284f, 19f, 16f, 19f)
+        lineTo(8f, 19f)
+        cubicTo(5.17157f, 19f, 3.75736f, 19f, 2.87868f, 18.1213f)
+        cubicTo(2f, 17.2426f, 2f, 15.8284f, 2f, 13f)
+        lineTo(2f, 11f)
+        cubicTo(2f, 8.17157f, 2f, 6.75736f, 2.87868f, 5.87868f)
+        cubicTo(3.75736f, 5f, 5.17157f, 5f, 8f, 5f)
+        lineTo(12f, 5f)   // the outline is open on the top edge between x = 12 and x = 16, as in the svg
+    }
+
+    private val kbdDots = floatArrayOf(
+        6f, 9f, 6f, 12f, 9f, 9f, 9f, 12f, 12f, 9f, 12f, 12f, 15f, 9f, 15f, 12f, 18f, 9f, 18f, 12f
+    )
+
+    /** the keyboard icon with its centre at (cx, cy); k = screen pixels per svg unit */
+    private fun kbd(c: Canvas, cx: Float, cy: Float, k: Float, color: Int) {
+        c.save()
+        c.translate(cx - 12f * k, cy - 12f * k)
+        c.scale(k, k)
+        p.color = color
+        p.strokeWidth = 1.5f
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        p.style = Paint.Style.STROKE
+        c.drawPath(kbdOutline, p)
+        c.drawLine(7f, 16f, 17f, 16f, p)   // space bar
+        p.style = Paint.Style.FILL
+        var i = 0
+        while (i + 1 < kbdDots.size) { c.drawCircle(kbdDots[i], kbdDots[i + 1], 1f, p); i += 2 }
+        c.restore()
+    }
+
+    /**
+     * The keyboard icon as wide as `share` (0.70 = 70 %) of the background width w, its height following from the drawing
+     * (21.5 : 15.5). If that would be taller than the background (h) the icon is made smaller until it fits.
+     */
+    fun drawKeyboardFit(c: Canvas, w: Float, h: Float, color: Int, share: Float = 0.70f) {
+        val k = minOf(share * w / KBD_W, h / KBD_H)
+        kbd(c, w / 2f, h / 2f, k, color)
+    }
+
     fun draw(c: Canvas, id: Int, cx: Float, cy: Float, s: Float, color: Int) {
         p.color = color
         p.strokeWidth = s * 0.11f
@@ -76,13 +128,7 @@ object Icons {
                 poly(true, -0.95f, 0f, -0.5f, -0.4f, -0.5f, 0.4f)
                 poly(true, 0.95f, 0f, 0.5f, -0.4f, 0.5f, 0.4f)
             }
-            KBD -> {
-                rect(-1f, -0.65f, 1f, 0.65f, 0.18f)
-                fill()
-                for (r in 0..1) for (k in 0..3) c.drawCircle(cx + (-0.6f + k * 0.4f) * s, cy + (-0.3f + r * 0.3f) * s, s * 0.07f, p)
-                stroke()
-                line(-0.45f, 0.38f, 0.45f, 0.38f)
-            }
+            KBD -> kbd(c, cx, cy, 2f * s / KBD_W, color)   // here (not in an IconView) the icon is 2 units wide like the others
             CLIP -> {
                 rect(-0.85f, -0.7f, 0.85f, 0.9f, 0.15f)
                 fill()
@@ -198,6 +244,10 @@ class IconView(ctx: Context, var iconId: Int, var color: Int, var bgColor: Int =
         if (bgColor != 0) {
             bp.color = bgColor
             c.drawCircle(w / 2, h / 2, minOf(w, h) * 0.45f, bp)
+        }
+        if (iconId == Icons.KBD) {
+            Icons.drawKeyboardFit(c, w, h, color, 0.70f)   // the keyboard icon covers 70 % of the background width
+            return
         }
         Icons.draw(c, iconId, w / 2, h / 2, minOf(w, h) * scale, color)
     }

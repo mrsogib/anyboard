@@ -10,9 +10,16 @@ const val T_ABC = 6
 const val T_PAD = 8
 
 /**
- * hold: long-press action 1 undo, 2 copy, 3 paste, 4 open clipboard, 5 redo, 6 open emoji, 7 select all, 8 cut. icon: Icons.* or -1.
- * shiftAlts = long-press popup while Shift is on. ext = the strip under the key also counts as this key.
- * cross = the popup is an arrow pad (up on top, left/down/right below).
+ * One key of the keyboard.
+ *
+ * [hold] is a long-press ACTION that replaces the popup. It only works after an explicit Shift tap ("power" mode),
+ * except Enter's, which always works:
+ *   1 undo, 2 copy, 3 paste, 5 redo, 7 select all, 8 cut, 6 open emoji (long-press Enter, no Shift needed).
+ * (There is deliberately no action 4: the clipboard opens from the toolbar icon or Shift + long-press Space.)
+ * Defaults to 0 = no action, the popup of [alts] is shown instead.
+ *
+ * [shiftAlts] = long-press popup while Shift is on. [ext] = the strip under the key also counts as this key.
+ * [cross] = the popup is an arrow pad (up on top, left/down/right below). [icon] = Icons.* or -1.
  */
 class Key(
     val label: String,
@@ -48,13 +55,22 @@ object Layouts {
     private const val BD = "১২৩৪৫৬৭৮৯০"
     private const val SHSYM = "!@#\$%^&*()"
 
-    // Symbols behind the letter keys, by position (they follow the symbol plate): q..p = its 3rd row, a..l = its 4th row.
-    // The first symbol is the key's own face on the symbol plate.
+    /**
+     * Symbols behind the letter keys. They follow the symbol plate BY POSITION, so a key shows what sits at the same
+     * place on the plate:  q..p = the plate's 3rd row (10 keys),  a..l = its 4th row (9 keys).
+     * The first symbol is the key's own face on the plate, the rest are its extras. Keys z x c v b n m carry no symbol.
+     *
+     *   3rd row:  ~  ;  √  -  =  [  ]  {  }  ∆       (the colon, underscore and plus sit behind ;  -  =  because
+     *                                                  the row only has room for 10 keys)
+     *   4th row:  "  '  °  ©  <  >  \  /  ?
+     *
+     * Keep this table and [build]'s symbol plate in sync: both were laid out from the owner's hand-drawn sketch.
+     * × and ★ are not here: they sit behind the * key of the symbol plate.
+     */
     private val SYM = mapOf(
-        'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±", 'o' to "[", 'p' to "]",
-        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "∆", 'k' to "{", 'l' to "}",
-        'v' to "\\ |", 'b' to "/ ÷", 'm' to "?"
-    )   // left to right: ∆ { } on j k l, \ / ? on v b m; × and ★ are behind the * key of the symbol plate
+        'q' to "~", 'w' to "; :", 'e' to "√", 'r' to "- _ — –", 't' to "= + ≠ ≈ ±", 'y' to "[", 'u' to "]", 'i' to "{", 'o' to "}", 'p' to "∆",
+        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "\\ |", 'k' to "/ ÷", 'l' to "?"
+    )
 
     private val LAT = mapOf(
         'a' to "à á â ä æ ã å ā", 'e' to "è é ê ë ē ė ę", 'i' to "î ï í ī į ì", 'o' to "ô ö ò ó œ ø ō õ",
@@ -64,10 +80,6 @@ object Layouts {
 
     private val AVRO_ALT = mapOf(
         'n' to "ং \u0981 ঃ", 't' to "\u09CE", 'r' to "ঋ ৃ \u09DC \u09DD", 'y' to "\u09DF"
-    )
-
-    private val NUMALT = listOf(
-        "¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "² ⅔ ⅖", "³ ¾ ⅗ ⅜", "⁴ ⅘", "⁵ ⅚ ⅝", "⁶", "⁷ ⅞", "⁸", "⁹"
     )
 
     // Bijoy: vowel letters on the vowel-sign keys, extra marks. (ঁ is on Shift+hold of ন/ণ, ৎ on hold of ত.)
@@ -87,7 +99,12 @@ object Layouts {
         "ও" to "ো", "ৗ" to "ৌ"
     )
 
-    private val HOLD = intArrayOf(1, 8, 2, 3) // z x c v : undo cut copy paste (y = redo, hold 5; a = select all, hold 7)
+    /**
+     * Hold actions of the bottom letter row, left to right: z = undo (1), x = CUT (8), c = copy (2), v = paste (3).
+     * Not a mistake: x really cuts. Its on-key hint says "cut" and the 'a' key says "all" (select all, action 7).
+     * y = redo (5) is set where the top row is built.
+     */
+    private val HOLD = intArrayOf(1, 8, 2, 3)
 
     private fun pairs(s: String) = s.split(',').map { it.split(' ') }
 
@@ -131,7 +148,7 @@ object Layouts {
                 bn && i == 6 -> "\u0981"   // Shift + hold 7 (&) = ঁ
                 else -> ""
             }
-            Key(ch.toString(), 1f, T_CHAR, if (!bn && i < 9 && page == 0) NUMALT[i] else "", face, 0, -1, behind)
+            Key(ch.toString(), 1f, T_CHAR, "", face, 0, -1, behind)   // no long-press popup on the digits themselves (fractions / powers were removed on purpose)
         })
         val sp = Key(name(mode), 5f, T_SPACE, ext = true)
         val enter = Key("", 1.5f, T_ENTER, icon = Icons.ENTER, hold = 6, ext = true)
@@ -157,11 +174,9 @@ object Layouts {
                     low.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1), null, if (i < 4) HOLD[i] else 0))
                 }
             }
-            val dot = when (mode) {
-                AVRO -> Key("।", 1f, T_CHAR, ". …")
-                BIJOY -> Key("।", 1f, T_CHAR, ". …")   // the Bangla full stop is the main key, the dot is behind it
-                else -> Key(".", 1f, T_CHAR, "…")
-            }
+            // Bijoy and Avro share one dot key: the Bangla full stop is the face, the Latin dot and "…" are behind it.
+            // (Before: two identical branches, one per mode.)
+            val dot = if (bn) Key("।", 1f, T_CHAR, ". …") else Key(".", 1f, T_CHAR, "…")
             rows.add(top)
             rows.add(listOf(Key("", 0.5f, T_PAD)) + mid + Key("", 0.5f, T_PAD))
             rows.add(listOf(Key("", 1.5f, T_SHIFT, icon = Icons.SHIFT)) + low + del)
@@ -171,14 +186,16 @@ object Layouts {
             // $ and ৳: the one that matches the keyboard is on the face, the other is behind.
             val cur = if (bn) sk("৳", "$") else sk("$", "৳")
             rows.add(listOf(sk("!"), sk("@"), sk("#", "№"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*", "× ★"), sk("("), sk(")")))
+            // 3rd row: 10 keys. ":", "_" and "+" are not on their own keys, they sit behind ";", "-" and "=".
             rows.add(listOf(
-                sk("~"), sk(":"), sk(";"), sk("√"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("[", "{"), sk("]", "}")
+                sk("~"), sk(";", ":"), sk("√"), sk("-", "_ — –"), sk("=", "+ ≠ ≈ ±"), sk("["), sk("]"), sk("{"), sk("}"), sk("∆")
             ))
             // the backspace is as wide as the average of a normal key and Enter; the other nine keys give the space
             val w9 = (10f - (1f + 1.5f) / 2f) / 9f
+            // 4th row: 9 keys + backspace. < > come before \ / ? so that \ / ? are the last three keys.
             rows.add(listOf(
-                sk("\"", w = w9), sk("'", "`", w = w9), sk("°", "• ¶", w = w9), sk("©", "® ™ ✓", w = w9), sk("\\", "|", w = w9),
-                sk("<", "« ‹", w = w9), sk(">", "» ›", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
+                sk("\"", w = w9), sk("'", "`", w = w9), sk("°", "• ¶", w = w9), sk("©", "® ™ ✓", w = w9),
+                sk("<", "« ‹", w = w9), sk(">", "» ›", w = w9), sk("\\", "|", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
                 Key("", (1f + 1.5f) / 2f, T_DEL, icon = Icons.DEL)
             ))
             rows.add(listOf(Key("ABC", 1.5f, T_ABC, ext = true), Key(",", 1f, T_CHAR, ";"), sp, Key(".", 1f, T_CHAR, "…"), enter))

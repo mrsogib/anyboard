@@ -20,6 +20,7 @@ import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -94,7 +95,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var shotAt = 0L
     private var shotUri: String? = null
     private val hiddenShots = HashSet<String>()
-    private val thumbCache = HashMap<String, android.graphics.Bitmap>()
+    // Decoded picture thumbnails (about 240 px each). Least-recently-used ones are dropped one by one, never the whole cache.
+    // Only the thumbnails that are on screen in the image tray are ever decoded (see loadVisibleThumbs), so 12 is plenty.
+    private val thumbCache = object : LinkedHashMap<String, android.graphics.Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, android.graphics.Bitmap>?) = size > 12
+    }
+    private val thumbPool = java.util.concurrent.Executors.newFixedThreadPool(2)   // decoding never happens on the keyboard thread
+    private var liveShots: List<String> = emptyList()   // the latest screenshots (uri strings), looked up in the background
+    private var liveShotsAt = 0L
+    private var liveBusy = false
+    private val shotPaths = HashMap<String, String>()   // screenshot uri -> file path (to spot the ones already pinned)
     private val backupRun = Runnable { autoBackup() }
     private var menu: PopupWindow? = null
     private val rh = Handler(Looper.getMainLooper())
@@ -104,12 +114,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun ll(w: Int, h: Int, wt: Float = 0f) = LinearLayout.LayoutParams(w, h, wt)
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
 
-    private fun rr(color: Int, r: Float = 12f): GradientDrawable {
-        val g = GradientDrawable()
-        g.setColor(color)
-        g.cornerRadius = r * dm.density
-        return g
-    }
+    /** Rounded-rectangle background; the radius is in dp. (One shared helper: [roundedBg] also serves the key view.) */
+    private fun rr(color: Int, r: Float = 12f): GradientDrawable = roundedBg(color, r * dm.density)
 
     private val ICON = mapOf(
         "edit" to Icons.IBEAM, "clip" to Icons.CLIP, "float" to Icons.FLOAT,
@@ -133,10 +139,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val l = ClipboardManager.OnPrimaryClipChangedListener {
             try {
                 syncClipboard()
+                // Any new copy (also one made with Copy / Cut inside AnyBoard) makes the clipboard chip available again at the
+                // next sentence start, even if the previous chip was already pasted.
                 chipUsedTs = 0L
                 refreshBar()
-            } catch (e: Exception) {
-            }
+            } catch (e: Exception) { Log.w("AnyBoard", "onCreate failed", e) }
         }
         clipListener = l
         cm.addPrimaryClipChangedListener(l)
@@ -147,9 +154,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onDestroy() {
         super.onDestroy()
-        try { clipListener?.let { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(it) } } catch (e: Exception) { }
+        try { clipListener?.let { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(it) } } catch (e: Exception) { Log.w("AnyBoard", "onDestroy failed", e) }
         clipListener = null
-        dict.save()
+        dict.flush()
         if (instance === this) instance = null
     }
 
@@ -178,7 +185,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         hasant = false
         fixPending = false
         if (!modeVisible(mode)) { mode = 0; prefs.put("mode", 0) }
-        dict.reloadUser()
+        dict.reloadFiles()   // picks up edits made to the learned-words file; the file wins over memory
         loadClips()   // Settings (restore / clear) may have changed the saved clips since this service started
         syncClipboard()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
@@ -202,7 +209,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     override fun onFinishInput() {
         super.onFinishInput()
         buf.setLength(0)
-        dict.save()
+        dict.flush()   // writes the "typed N times" word counts (learning on the go)
         flushBackup()
     }
 
@@ -342,11 +349,20 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     /** toolbar row, the bottom row of the regular keyboard and the grip row of the floating one: one shared height */
     private fun barH() = barHFor(if (prefs.floating) floatW() else 0)
 
+    /**
+     * The TOOLBAR (top row) is 10% taller than the bottom row: 1.1 x the bar height. The bottom row of the regular
+     * keyboard and the grip row of the floating one keep exactly [barH]. Both still follow the Settings slider and the
+     * keyboard size, so they always keep this 1.1 : 1 ratio.
+     */
+    private val TOOLBAR_RATIO = 1.1f
+    private fun toolHFor(floatWidth: Int): Int = (barHFor(floatWidth) * TOOLBAR_RATIO).toInt()
+    private fun toolH(): Int = toolHFor(if (prefs.floating) floatW() else 0)
+
     /** after the keyboard size changed: the toolbar and the bottom row get the new height */
     private fun applyBarHeights() {
         val b = bar ?: return
         val lp = b.layoutParams
-        lp.height = barH()
+        lp.height = toolH()
         b.layoutParams = lp
         kv?.bottomPad = if (prefs.floating) 0 else barH()
         kv?.requestLayout()
@@ -363,7 +379,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     // never wider than the normal (portrait) keyboard, never narrower than 2/3 of it
     private fun floatMaxW(): Int {
-        val room = dm.heightPixels - barBase() * 2 - dp(8)          // what is left for the keys on this screen
+        val room = dm.heightPixels - (barBase() * (1f + TOOLBAR_RATIO)).toInt() - dp(8)   // what is left for the keys: toolbar + grip row are taken off
         return minOf(shortSide(), (room / floatRatio()).toInt())
     }
 
@@ -375,7 +391,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun floatH(): Int = floatKeysH(floatW())
 
-    private fun floatTotalH() = barH() + floatH() + floatBarH()
+    private fun floatTotalH() = toolH() + floatH() + floatBarH()
 
     private fun bodyHeight(): Int {
         var rowH = dp(50) * prefs.height / 100f
@@ -389,7 +405,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val sw = dm.widthPixels
         val floating = prefs.floating
         val one = if (floating) 0 else prefs.oneHand
-        val barPx = barH()   // ONE value: the toolbar row and the row under the keys can never differ
+        val barPx = barH()   // the row under the keys (bottom row / grip row); the toolbar above is 1.1 x this, see [toolH]
         val k = KeyboardView(this)
         k.listener = this
         k.pal = pal
@@ -412,7 +428,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         pn.orientation = LinearLayout.VERTICAL
         pn.setBackgroundColor(pal.bg)
         panel = pn
-        pn.addView(b, ll(-1, barPx))
+        pn.addView(b, ll(-1, toolH()))
         pn.addView(bd, ll(-1, if (floating) floatH() else bodyHeight()))
         if (floating) pn.addView(floatBar(), ll(-1, floatBarH()))   // grip bar; its height is a setting
         // regular mode: the bottom strip lives inside the keyboard view (its upper half still acts as Space / Enter / ?123)
@@ -439,7 +455,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             val g = if (one == 1) Gravity.START else Gravity.END
             r.addView(pn, FrameLayout.LayoutParams(w, -2, Gravity.BOTTOM or g))
             val sg = if (one == 1) Gravity.END else Gravity.START
-            r.addView(sideStrip(one), FrameLayout.LayoutParams(sw - w, bodyHeight() + barH(), Gravity.BOTTOM or sg))
+            r.addView(sideStrip(one), FrameLayout.LayoutParams(sw - w, bodyHeight() + toolH(), Gravity.BOTTOM or sg))
         } else {
             r.addView(pn, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
@@ -502,9 +518,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                         val bl = bd.layoutParams
                         bl.height = floatKeysH(nw)
                         bd.layoutParams = bl
-                        val bh = barHFor(nw)   // toolbar and grip row shrink / grow with the keys
-                        for (ci in intArrayOf(0, 2)) pn.getChildAt(ci)?.let { c -> val q = c.layoutParams; q.height = bh; c.layoutParams = q }
-                        lp.topMargin = lp.topMargin.coerceIn(0, maxOf(0, dm.heightPixels - (bh + bl.height + bh)))
+                        val bh = barHFor(nw)      // grip row
+                        val th = toolHFor(nw)     // toolbar (1.1 x): both shrink / grow with the keys
+                        pn.getChildAt(0)?.let { c -> val q = c.layoutParams; q.height = th; c.layoutParams = q }
+                        pn.getChildAt(2)?.let { c -> val q = c.layoutParams; q.height = bh; c.layoutParams = q }
+                        lp.topMargin = lp.topMargin.coerceIn(0, maxOf(0, dm.heightPixels - (th + bl.height + bh)))
                         pn.layoutParams = lp
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -536,6 +554,39 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return s
     }
 
+    /** The word being typed (Avro: the converted letters still in the buffer). */
+    private fun curWord(): String =
+        if (mode == Layouts.AVRO) (if (buf.isEmpty()) "" else Avro.convert(buf.toString())) else wordBefore()
+
+    /** Up to 10 more matches for the arrow list. Empty when there is nothing to show. */
+    private fun moreWords(): List<String> {
+        if (!suggestOk || page != 0) return emptyList()
+        val w = curWord()
+        if (w.isEmpty() || !w.any { it.isLetter() }) return emptyList()
+        return dict.more(w, mode != Layouts.EN, mode, 10)
+    }
+
+    /** The list behind the arrow: a two-column grid of the matches (viewMode 8). Tapping one works like tapping the bar. */
+    private fun moreView(): View {
+        val words = moreWords()
+        val g = LinearLayout(this)
+        g.orientation = LinearLayout.VERTICAL
+        g.setBackgroundColor(pal.bg)
+        g.setPadding(dp(6), dp(6), dp(6), dp(6))
+        var row: LinearLayout? = null
+        words.forEachIndexed { i, w ->
+            if (i % 2 == 0) {
+                row = LinearLayout(this)
+                g.addView(row, ll(-1, 0, 1f))
+            }
+            val tv = textTile(w)
+            tv.setOnClickListener { pick(w) }
+            row?.addView(tv, mgn(ll(0, -1, 1f), 3))
+        }
+        if (words.size % 2 == 1) row?.addView(View(this), ll(0, -1, 1f))
+        return g
+    }
+
     private fun renderBody() {
         closeMenu()
         val bd = body ?: return
@@ -544,6 +595,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val v: View = when (viewMode) {
             1 -> clipView()
             2 -> menuView()
+            8 -> moreView()
             3 -> editView()
             4 -> resizeView()
             7 -> emojiView()
@@ -609,12 +661,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // ================================================================ toolbar / suggestion bar
+    /**
+     * The newest copied text from the last 15 minutes that has not been pasted from the bar yet. It is offered as a chip
+     * only where a new sentence starts (empty field, new line, after ". ") and only while no suggestions are showing.
+     */
     private fun freshText(): Clip? {
         val now = System.currentTimeMillis()
         return clips.firstOrNull { it.kind == 0 && now - it.ts <= 900000L && it.ts != chipUsedTs }   // 15 minutes
     }
 
-    // the latest screenshot (last 15 minutes), looked up in the background so typing never waits for it
+    // The latest screenshot (last 15 minutes) as a small chip next to the text chip. Looked up in the background at most every
+    // 20 s so typing never waits for it; it needs the photo permission (without it no chip is shown).
     private fun freshShot(): String? {
         if (!hasMediaPerm()) return null
         val now = SystemClock.uptimeMillis()
@@ -657,14 +714,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         b.removeAllViews()
         // keys: opens the menu | menu: closes it | any other plate: back to the keys
         val tbw = maxOf(dp(30), (dp(TB_W) * minOf(1f, barScale())).toInt())   // button width: follows a smaller keyboard
-        val menuBtn = pill(Icons.GRID)   // always the same 4-square icon, on every plate
+        val menuBtn = pill(Icons.GRID, viewMode == 2)   // always the same 4-square icon, on every plate
         menuBtn.setOnClickListener {
             selMode = false; selAnchor = -1
             viewMode = if (viewMode == 0) 2 else 0
             renderBody()
         }
         b.addView(menuBtn, mgn(ll(tbw, -1), 2))
-        if (sugg.size == 3 && viewMode == 0) {   // the suggestion bar is always on
+        if (sugg.size == 3 && (viewMode == 0 || viewMode == 8)) {   // the suggestion bar is always on
             sugg.forEachIndexed { i, s ->
                 val tv = TextView(this)
                 tv.text = s
@@ -676,18 +733,24 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 if (s.isNotEmpty()) {
                     tv.setOnClickListener { pick(s) }
                     tv.setOnLongClickListener {
-                        if (dict.forgetLearned(s, mode) || dict.forget(s)) { toast("Forgot \"$s\""); sugg = emptyList(); refreshSugg() }
+                        if (dict.forgetLearned(s, mode)) { toast("Forgot \"$s\""); sugg = emptyList(); refreshSugg() }
                         true
                     }
                 }
                 b.addView(tv, ll(0, -1, 1f))
             }
+            // Gboard-style arrow: opens a list of 5-10 more matches for the word being typed (only when there are some)
+            if (viewMode == 8 || (suggestOk && page == 0 && sugg[1].isNotEmpty())) {   // cheap check: the list itself is built only when opened
+                val arrow = FrameLayout(this)
+                arrow.addView(IconView(this, if (viewMode == 8) Icons.UP else Icons.DOWN, pal.text, 0, 0.3f), FrameLayout.LayoutParams(-1, -1))
+                arrow.setOnClickListener { viewMode = if (viewMode == 8) 0 else 8; renderBody() }
+                b.addView(arrow, mgn(ll(maxOf(dp(30), tbw * 3 / 4), -1), 2))
+            }
             return
         }
         var chips = 0
         if (viewMode == 0 && sentStart) {
-            val panelW = if (prefs.floating) floatW() else if (prefs.oneHand != 0) (dm.widthPixels * 0.82f).toInt() else dm.widthPixels
-            val area = (panelW * 0.45f).toInt()                 // chips together never take more than ~45% of the keyboard width
+            val area = (panelW() * 0.45f).toInt()                 // chips together never take more than ~45% of the keyboard width
             val su = freshShot()
             val shotW = if (su != null) dp(40) else 0
             val ct = freshText()
@@ -731,7 +794,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             val pw = if (shown.isEmpty()) tbw else minOf(tbw, room / shown.size - dp(8)).coerceAtLeast(dp(20))
             shown.forEach { id ->
                 b.addView(View(this), ll(0, -1, 1f))
-                val v = pill(ICON[id] ?: Icons.GRID)
+                val v = pill(ICON[id] ?: Icons.GRID, toolActive(id))
                 v.setOnClickListener { runOpt(id) }
                 b.addView(v, mgn(ll(pw, -1), 2))
             }
@@ -739,11 +802,34 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    // a toolbar button: rounded key-coloured pill with the icon in the middle
-    private fun pill(icon: Int): FrameLayout {
+    /** Is the plate / mode behind this toolbar icon switched on right now? (Its button then keeps a background.) */
+    private fun toolActive(id: String) = when (id) {
+        "edit" -> viewMode == 3
+        "clip" -> viewMode == 1
+        "resize" -> viewMode == 4
+        "emoji" -> viewMode == 7
+        "float" -> prefs.floating
+        "onehand" -> prefs.oneHand != 0
+        "theme" -> prefs.amoled
+        else -> false   // voice, key map and settings just do something once: they never stay "on"
+    }
+
+    /**
+     * A toolbar button: the icon in the middle. It has a rounded key-coloured background ONLY while its item is on
+     * ([active]: plate open, floating on...) and while a finger is on it; the background goes away again when the item
+     * is toggled back. (Before: every button always had the background.)
+     */
+    private fun pill(icon: Int, active: Boolean = false): FrameLayout {
         val f = FrameLayout(this)
-        f.background = rr(pal.key, 12f)
+        f.background = if (active) rr(pal.key, 12f) else null
         f.addView(IconView(this, icon, pal.text, 0, 0.3f), FrameLayout.LayoutParams(-1, -1))
+        f.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.background = rr(pal.press, 12f)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.background = if (active) rr(pal.key, 12f) else null
+            }
+            false   // never consume: the click still reaches the listener
+        }
         return f
     }
 
@@ -778,7 +864,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         refreshSugg()
     }
 
-    // space hold: only the three keyboards
+    /**
+     * Long-press Space.
+     *  - After a Shift tap ("power" mode): opens the clipboard (the same as the toolbar icon).
+     *  - Otherwise: the language menu. It lists only the keyboards switched on in Settings (English is always there) and
+     *    has a quick Auto-correct on/off switch. (A second "English without auto-correct" keyboard was not added on purpose.)
+     */
     override fun onSpaceHold() {
         val k = kv ?: return
         if (tapState != 0 && page == 0) {   // Shift + long press on Space opens the clipboard
@@ -804,6 +895,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         item("English", mode == 0) { setMode(0) }
         if (prefs.showAvro) item("Avro", mode == Layouts.AVRO) { setMode(Layouts.AVRO) }
         if (prefs.showBijoy) item("Bijoy", mode == Layouts.BIJOY) { setMode(Layouts.BIJOY) }
+        // Quick switch instead of a second "English without auto-correct" keyboard: same setting as in Settings.
+        item("Auto-correct", prefs.autoCorrect) { prefs.put("autocorrect", !prefs.autoCorrect); toast("Auto-correct " + (if (prefs.autoCorrect) "on" else "off")) }
         val w = dp(250)
         col.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
         val h = col.measuredHeight
@@ -879,18 +972,97 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    // one step on press; hold for the long jump
-    private fun arrowTile(icon: Int, step: () -> Unit, jump: () -> Unit): FrameLayout {
+    /**
+     * An arrow of the Select plate.
+     *  - one tap: one [step]
+     *  - hold: the long [jump] (start / end of the line or of the text)
+     *  - double tap (a second press within 320 ms): [dbl], a bigger jump: a word (Left / Right) or a paragraph (Up / Down).
+     *    The first tap of the pair has already made its own single step; [dbl] continues from there, which gives the same
+     *    result as the usual Ctrl + arrow of a computer keyboard.
+     * With Select switched on every one of these extends the selection instead of moving the caret.
+     */
+    private fun arrowTile(icon: Int, step: () -> Unit, jump: () -> Unit, dbl: (() -> Unit)? = null): FrameLayout {
         val f = iconOnly(icon)
         val r = Runnable { jump() }
+        var lastDown = 0L
         f.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { flushAvro(); step(); rh.postDelayed(r, 450) }
+                MotionEvent.ACTION_DOWN -> {
+                    flushAvro()
+                    val now = SystemClock.uptimeMillis()
+                    if (dbl != null && now - lastDown < 320L) { lastDown = 0L; dbl() }
+                    else { lastDown = now; step(); rh.postDelayed(r, 450) }
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rh.removeCallbacks(r)
             }
             true
         }
         return f
+    }
+
+    /** The end of the selection that moves: the caret, or in Select mode the end that is not the anchor. */
+    private fun movingEnd(): Int {
+        val anchor = if (selAnchor >= 0) selAnchor else minOf(selA, selB)
+        return if (selMode) (if (selA == anchor) selB else selA)
+            else if (selA != selB) selB else selA
+    }
+
+    /**
+     * Double tap on Left / Right: jump by a whole word, like Ctrl + arrow.
+     * From the middle of a word it goes to that word's start (Left) or end (Right); from the edge of a word it goes on to the
+     * previous word's start / next word's end. With Select on, the selection stretches from its anchor to there.
+     */
+    private fun wordJump(dir: Int) {
+        val ic = currentInputConnection ?: return
+        try {
+            val base = movingEnd()
+            ic.setSelection(base, base)   // the text window is read around the caret, so put it where the moving end is
+            var n = 0
+            if (dir < 0) {
+                val t = ic.getTextBeforeCursor(300, 0)?.toString() ?: ""
+                var i = t.length
+                while (i > 0 && !isWordChar(t[i - 1])) i--      // spaces / punctuation first...
+                while (i > 0 && isWordChar(t[i - 1])) i--       // ...then the letters of the word
+                n = -(t.length - i)
+            } else {
+                val t = ic.getTextAfterCursor(300, 0)?.toString() ?: ""
+                var i = 0
+                while (i < t.length && !isWordChar(t[i])) i++
+                while (i < t.length && isWordChar(t[i])) i++
+                n = i
+            }
+            moveTo(maxOf(0, base + n))
+        } catch (e: Exception) {
+            Log.w("AnyBoard", "word jump failed", e)
+        }
+    }
+
+    /**
+     * Double tap on Up / Down: jump to the previous / next Enter (line break) in the text.
+     * Up lands just after the previous Enter (the start of this paragraph, or of the one above when already there);
+     * Down lands just before the next Enter. With no Enter left it goes to the start / end of the text.
+     */
+    private fun paragraphJump(dir: Int) {
+        val ic = currentInputConnection ?: return
+        try {
+            val base = movingEnd()
+            ic.setSelection(base, base)
+            if (dir < 0) {
+                val t = ic.getTextBeforeCursor(20000, 0)?.toString() ?: ""
+                var end = t.length
+                if (end > 0 && t[end - 1] == '\n') end--          // already at a paragraph start: look one paragraph further up
+                val k = t.lastIndexOf('\n', end - 1)
+                moveTo(if (k < 0) maxOf(0, base - t.length) else base - (t.length - (k + 1)))
+            } else {
+                val t = ic.getTextAfterCursor(20000, 0)?.toString() ?: ""
+                var from = 0
+                if (t.isNotEmpty() && t[0] == '\n') from = 1        // already at a paragraph end: look one paragraph further down
+                val k = t.indexOf('\n', from)
+                moveTo(if (k < 0) base + t.length else base + k)
+            }
+        } catch (e: Exception) {
+            Log.w("AnyBoard", "paragraph jump failed", e)
+        }
     }
 
     private fun panelW() = if (prefs.floating) floatW() else if (prefs.oneHand != 0) (dm.widthPixels * 0.82f).toInt() else dm.widthPixels
@@ -1002,12 +1174,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             if (step == 0) { if (select) ic.setSelection(curAnchor, curPos); return }
             curPos = maxOf(0, curPos + dir * step)
             if (select) ic.setSelection(curAnchor, curPos) else { curAnchor = curPos; ic.setSelection(curPos, curPos) }
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "moveBy failed", e) }
     }
 
     // A key that moves the caret by the editor's own rules (Up, Down, Home, End). When selecting, the caret is put at the
     // moving end first, the key is sent, and the selection is stretched from the anchor to wherever the caret lands.
+    // [extendFrom] is that anchor, valid for 500 ms only: onUpdateSelection uses it to turn the caret jump into a selection.
+    // (Android has no "extend selection" call for an app that is not the editor, hence this two-step trick.)
     private var extendFrom = -1
     private var extendBase = -1
 
@@ -1052,8 +1225,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 return
             }
             moveByKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN, select)
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "moveLine failed", e) }
     }
 
     // hold Left / Right: start / end of the visual line (Home / End keys); plain text positions in single-line fields
@@ -1076,10 +1248,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val p = maxOf(0, pos)
         try {
             if (selMode) ic.setSelection(if (selAnchor >= 0) selAnchor else minOf(selA, selB), p) else ic.setSelection(p, p)
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "moveTo failed", e) }
     }
 
+    // lineStart / lineEnd read at most 5,000 characters around the caret, so in a single line longer than that Home / End stop
+    // at 5,000 characters. Fine for normal text; a known limit, not a bug.
     private fun lineStart(): Int {
         val before = currentInputConnection?.getTextBeforeCursor(5000, 0)?.toString() ?: ""
         val i = before.lastIndexOf('\n')
@@ -1100,6 +1273,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // Joystick: four equal arrow buttons around the Select button, then one column of equal buttons.
+    // Tap: one step.  Double tap: Left / Right = word, Up / Down = paragraph (Enter to Enter).
     // Hold an arrow: Left / Right = start / end of the line, Up / Down = start / end of the text.
     private fun editView(): View {
         val main = LinearLayout(this)
@@ -1108,10 +1282,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         main.setPadding(dp(14), dp(3), dp(14), dp(3))
 
         fun round(v: View, c: Int = pal.key): View { v.background = rr(c, 28f); return v }
-        val left = round(arrowTile(Icons.LEFT, { moveBy(-1, selMode) }) { lineJump(false) })
-        val right = round(arrowTile(Icons.RIGHT, { moveBy(1, selMode) }) { lineJump(true) })
-        val up = round(arrowTile(Icons.UP, { moveLine(-1, selMode) }) { moveTo(0) })
-        val down = round(arrowTile(Icons.DOWN, { moveLine(1, selMode) }) { moveTo(docEnd()) })
+        val left = round(arrowTile(Icons.LEFT, { moveBy(-1, selMode) }, { lineJump(false) }, { wordJump(-1) }))
+        val right = round(arrowTile(Icons.RIGHT, { moveBy(1, selMode) }, { lineJump(true) }, { wordJump(1) }))
+        val up = round(arrowTile(Icons.UP, { moveLine(-1, selMode) }, { moveTo(0) }, { paragraphJump(-1) }))
+        val down = round(arrowTile(Icons.DOWN, { moveLine(1, selMode) }, { moveTo(docEnd()) }, { paragraphJump(1) }))
         val sel = textTile("Select", if (selMode) pal.accent else pal.key, if (selMode) onColor(pal.accent) else pal.text)
         sel.background = rr(if (selMode) pal.accent else pal.key, 28f)
         sel.setOnClickListener {
@@ -1201,7 +1375,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return col
     }
 
-    // ---- hold actions on a z x c v y (only after Shift was tapped) and the 0 key
+    /**
+     * Long-press ACTIONS of a key (see Key.hold). They work only in "power" mode, i.e. after Shift was TAPPED on purpose
+     * (a capital that Shift/auto-caps gives by itself does not count), except Enter's.
+     *
+     * Peculiar on purpose, not a bug:
+     *  - x = CUT and a = SELECT ALL. Their little hint words on the keys are "cut" and "all".
+     *  - y = redo (Ctrl+Shift+Z), z = undo (Ctrl+Z): sent as real key events so the app's own undo stack is used.
+     *  - long-press Enter opens the emoji plate (no Shift needed).
+     * After an action Shift returns to normal (tapState = 0).
+     */
     override fun onHold(action: Int) {
         swipeBest = null
         flushAvro()
@@ -1234,14 +1417,24 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         clips.removeAll { !it.pin && now - it.ts > sixHours() }
     }
 
+    private var saveFailToasted = false
+
     private fun saveClips() {
-        Store.write(this, clips)
+        if (!Store.write(this, clips) && !saveFailToasted) {
+            saveFailToasted = true   // once per start: the old saved list is still there, nothing is lost yet
+            toast("Couldn't save the clipboard (storage full?)")
+        }
         scheduleBackup()
     }
 
     private fun clipSig(t: String) = "${t.length}:${t.hashCode()}"
 
-    // read what is on the system clipboard right now (also catches copies the listener missed)
+    /**
+     * Take what is on the system clipboard now (also catches copies the listener missed while the service was not running).
+     * Not kept: anything a password manager marked as sensitive (Android 13+), and a text with the same length + hash as the
+     * last one taken (pref "lastclip"). So after you delete an entry here, the same text still on the phone's clipboard is
+     * not added back until you copy something different.
+     */
     private fun syncClipboard() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1251,11 +1444,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             if (Build.VERSION.SDK_INT >= 33 && d.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true) return
             val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
             if (t.isNotBlank() && prefs.s("lastclip", "") != clipSig(t)) addClip(t)
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "syncClipboard failed", e) }
     }
 
-    // no practical length limit: the whole text is always kept
+    // No practical length limit: the whole text is always kept and pasted in full. The card preview shows 1,500 characters and
+    // the scrollable popup view 20,000; that is only what is DISPLAYED.
     private fun addClip(t: String) {
         if (t.isBlank() || t.length > 50_000_000) return
         prefs.put("lastclip", clipSig(t))
@@ -1300,7 +1493,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 Backup.sync(this)
                 // the sync just took pins back from the old file: show them in the running keyboard too
                 if (!was && prefs.b("restored", false)) rh.post { loadClips(); if (viewMode == 1) renderBody() }
-            } catch (e: Throwable) { }
+            } catch (e: Throwable) { Log.w("AnyBoard", "autoBackup failed", e) }
         }.start()
     }
 
@@ -1309,8 +1502,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("AnyBoard", t))
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "writeSystemClip failed", e) }
         addClip(t)
     }
 
@@ -1331,8 +1523,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
             if (!t.isNullOrEmpty()) { typeRaw(t); return }
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "doPaste failed", e) }
         ic.performContextMenuAction(android.R.id.paste)
     }
 
@@ -1350,8 +1541,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             val g = imm.enabledInputMethodList.firstOrNull { it.packageName == "com.google.android.googlequicksearchbox" }
             if (g != null && Build.VERSION.SDK_INT >= 28) { switchInputMethod(g.id); return }
-        } catch (e: Throwable) {
-        }
+        } catch (e: Throwable) { Log.w("AnyBoard", "startVoice failed", e) }
         startActivity(Intent(this, VoiceActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
@@ -1383,8 +1573,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     n++
                 }
             }
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "recentShots failed", e) }
         return out
     }
 
@@ -1396,19 +1585,21 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     if (!p.isNullOrEmpty()) return p
                 }
             }
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "pathOf failed", e) }
         return null
     }
 
     private fun openSrc(src: String, isFile: Boolean): java.io.InputStream? =
         if (isFile) java.io.FileInputStream(java.io.File(src)) else contentResolver.openInputStream(Uri.parse(src))
 
+    /** Show a thumbnail in [iv]: from the cache at once, else decoded on a background thread. The view's tag must stay [src]. */
     private fun loadThumb(src: String, isFile: Boolean, iv: ImageView) {
+        iv.tag = src
         val cached = thumbCache[src]
         if (cached != null) { iv.setImageBitmap(cached); return }
-        Thread {
+        thumbPool.execute {
             try {
+                if (iv.tag != src) return@execute   // the view was reused or left: nothing to do
                 val o = BitmapFactory.Options()
                 o.inJustDecodeBounds = true
                 openSrc(src, isFile)?.use { BitmapFactory.decodeStream(it, null, o) }
@@ -1417,14 +1608,27 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 val o2 = BitmapFactory.Options()
                 o2.inSampleSize = s
                 val bm = openSrc(src, isFile)?.use { BitmapFactory.decodeStream(it, null, o2) }
-                if (bm != null) iv.post {
-                    if (thumbCache.size > 14) thumbCache.clear()
+                if (bm != null) rh.post {
                     thumbCache[src] = bm
-                    iv.setImageBitmap(bm)
+                    if (iv.tag == src) iv.setImageBitmap(bm)
                 }
             } catch (t: Throwable) {
+                Log.w("AnyBoard", "thumbnail failed for $src", t)
             }
-        }.start()
+        }
+    }
+
+    /** Decode only the image-tray cells that are on screen (plus one cell each side), so a long tray costs nothing extra. */
+    private fun loadVisibleThumbs(hs: HorizontalScrollView, row: LinearLayout) {
+        val from = hs.scrollX - dp(88)
+        val to = hs.scrollX + hs.width + dp(88)
+        for (i in 0 until row.childCount) {
+            val cell = row.getChildAt(i)
+            if (cell.right < from || cell.left > to) continue
+            val iv = (cell as? FrameLayout)?.getChildAt(0) as? ImageView ?: continue
+            val info = cell.tag as? Pair<*, *> ?: continue
+            if (iv.drawable == null) loadThumb(info.first as String, info.second as Boolean, iv)
+        }
     }
 
     // isFile = a pinned image (linked by file path); otherwise a screenshot uri from the gallery
@@ -1441,15 +1645,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 val info = InputContentInfo(uri, ClipDescription("image", arrayOf(mime)), null)
                 ok = ic.commitContent(info, android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
             }
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "insertImage failed", e) }
         if (!ok) {
             try {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newUri(contentResolver, "image", uri))
                 Toast.makeText(this, "This app can't take images from the keyboard. Image copied: long-press the field and paste.", Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-            }
+            } catch (e: Exception) { Log.w("AnyBoard", "insertImage failed", e) }
         }
     }
 
@@ -1515,7 +1717,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun closeMenu() {
-        try { menu?.dismiss() } catch (e: Exception) { }
+        try { menu?.dismiss() } catch (e: Exception) { Log.w("AnyBoard", "closeMenu failed", e) }
         menu = null
         deactivateCard()
     }
@@ -1585,7 +1787,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val iv = ImageView(this)
         iv.scaleType = ImageView.ScaleType.CENTER_CROP
         iv.setPadding(dp(2), dp(2), dp(2), dp(2))
-        loadThumb(src, pinned, iv)
+        f.tag = Pair(src, pinned)   // decoded later, only if the cell is on screen (loadVisibleThumbs)
         f.addView(iv, FrameLayout.LayoutParams(-1, -1))
         if (c != null) {
             val pin = IconView(this, Icons.PIN_ON, pal.accent, pal.pop, 0.34f)
@@ -1619,7 +1821,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         tv.textSize = 13f
         tv.setTextColor(pal.text)
         tv.setPadding(dp(6), dp(4), dp(4), dp(4))
-        f.addView(tv, ll(0, -2, 1f))
+        tv.minWidth = dp(40)
+        f.addView(tv, ll(-2, -2))   // the card is as wide as its text (up to its column), so short items stay small
         if (c.pin) f.addView(IconView(this, Icons.PIN_ON, pal.accent, 0, 0.34f), ll(dp(22), dp(22)))
         f.tag = tv
         clipViews[c] = f
@@ -1636,6 +1839,15 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             true
         }
         return f
+    }
+
+    /** Rough height of a text card, to decide which column is shorter. (Measuring real views here would be slower.) */
+    private fun estCardH(c: Clip, colW: Int): Int {
+        val perLine = maxOf(8, (colW - dp(20)) / dp(7))   // about 7 dp per character at 13 sp
+        var lines = 0
+        for (ln in c.data.take(1500).split('\n')) lines += maxOf(1, (ln.length + perLine - 1) / perLine)
+        val cap = (body?.layoutParams?.height ?: bodyHeight()) * 2 / 3   // same limit as card()
+        return minOf(lines * dp(17) + dp(10), cap)
     }
 
     // shown only while marking items
@@ -1679,19 +1891,47 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val texts = clips.filter { it.kind == 0 }.sortedByDescending { it.ts }
         if (clipSelMode) col.addView(clipBar(texts), ll(-1, dp(34)))   // no Clear button: wiping everything in one tap is too risky
 
-        val pinnedImgs = clips.filter { it.kind == 1 }
+        // ---- image tray: pinned pictures first, then up to 10 of the latest screenshots. The tray appears at once with the
+        // pinned ones; the screenshots are looked up on a background thread and added when ready (never blocks typing).
+        val pinnedImgs = clips.filter { it.kind == 1 }.sortedByDescending { it.ts }   // newest first, also right after a restore
         val pinnedPaths = pinnedImgs.map { it.data }.toSet()
-        // a pinned screenshot is the pinned item only: it is not listed a second time among the latest screenshots
-        val live = if (hasMediaPerm()) recentShots(360, 4).filter { u -> u !in hiddenShots && pathOf(u).let { p -> p == null || p !in pinnedPaths } } else emptyList()
-        if (pinnedImgs.isNotEmpty() || live.isNotEmpty()) {
-            val hs = HorizontalScrollView(this)
-            hs.isHorizontalScrollBarEnabled = false
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.HORIZONTAL
-            hs.addView(row)
-            pinnedImgs.forEach { row.addView(thumbCell(it, it.data), mgn(ll(dp(84), dp(84)), 2)) }
-            if (!clipSelMode) live.forEach { row.addView(thumbCell(null, it), mgn(ll(dp(84), dp(84)), 2)) }
-            col.addView(hs, ll(-1, -2))
+        val hs = HorizontalScrollView(this)
+        hs.isHorizontalScrollBarEnabled = false
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        hs.addView(row)
+        pinnedImgs.forEach { row.addView(thumbCell(it, it.data), mgn(ll(dp(84), dp(84)), 2)) }
+        fun fillLive(list: List<String>) {
+            if (clipSelMode) return
+            list.forEach { u -> if (u !in hiddenShots) row.addView(thumbCell(null, u), mgn(ll(dp(84), dp(84)), 2)) }
+        }
+        if (liveShots.isNotEmpty()) fillLive(liveShots.filter { it !in hiddenShots && !pinnedPaths.contains(shotPaths[it] ?: "") })
+        hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
+        col.addView(hs, ll(-1, -2))
+        hs.setOnScrollChangeListener { _, _, _, _, _ -> loadVisibleThumbs(hs, row) }
+        hs.post { loadVisibleThumbs(hs, row) }
+        if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 15000L) {
+            liveBusy = true
+            Thread {
+                val found = try { recentShots(1440, 10) } catch (t: Throwable) { emptyList() }
+                // the file path of each picture, to hide a screenshot that is already pinned
+                val paths = HashMap<String, String>()
+                found.forEach { u -> pathOf(u)?.let { paths[u] = it } }
+                rh.post {
+                    liveBusy = false
+                    liveShotsAt = SystemClock.uptimeMillis()
+                    shotPaths.putAll(paths)
+                    val changed = found != liveShots
+                    liveShots = found
+                    // draw them into this tray only if this very plate is still open and has not got them yet
+                    if (changed && viewMode == 1 && hs.isAttachedToWindow) {
+                        val now = clips.filter { it.kind == 1 }.map { it.data }.toSet()
+                        fillLive(found.filter { !now.contains(paths[it] ?: "") })
+                        hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
+                        hs.post { loadVisibleThumbs(hs, row) }
+                    }
+                }
+            }.start()
         }
         if (!hasMediaPerm()) {
             val a = textTile("Tap to allow screenshots here", pal.key)
@@ -1709,17 +1949,27 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             e.setPadding(dp(10), dp(8), dp(10), dp(8))
             col.addView(e)
         }
-        var i = 0
-        while (i < texts.size) {
-            val r = LinearLayout(this)
-            r.orientation = LinearLayout.HORIZONTAL
-            for (j in 0..1) {
-                if (i + j < texts.size) r.addView(card(texts[i + j]), mgn(ll(0, -2, 1f), 2))
-                else r.addView(View(this), mgn(ll(0, 1, 1f), 2))
-            }
-            col.addView(r, ll(-1, -2))
-            i += 2
+        // Two columns. Every card goes under whichever column is shorter right now, so a small card never leaves a gap
+        // next to a tall one (the next cards slide up). Newest first: it fills left, right, left, right...
+        // Each card is as wide as its own text; the height follows the text (see estCardH).
+        val colA = LinearLayout(this)
+        val colB = LinearLayout(this)
+        colA.orientation = LinearLayout.VERTICAL
+        colB.orientation = LinearLayout.VERTICAL
+        var hA = 0
+        var hB = 0
+        val colW = (panelW() - dp(16)) / 2
+        for (t in texts) {
+            val h = estCardH(t, colW)
+            if (hA <= hB) { colA.addView(card(t), mgn(ll(-2, -2), 3)); hA += h + dp(6) }
+            else { colB.addView(card(t), mgn(ll(-2, -2), 3)); hB += h + dp(6) }
         }
+        val cols = LinearLayout(this)
+        cols.orientation = LinearLayout.HORIZONTAL
+        cols.setPadding(dp(3), 0, dp(3), dp(3))
+        cols.addView(colA, ll(0, -2, 1f))
+        cols.addView(colB, ll(0, -2, 1f))
+        col.addView(cols, ll(-1, -2))
         sv.setOnScrollChangeListener { _, _, y, _, _ -> clipScrollY = y }
         sv.post { sv.scrollTo(0, clipScrollY) }
         val gate = GateLayout(this)
@@ -1791,33 +2041,69 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             hasant = t == "\u09CD"
             if (was != hasant) { ic.commitText(t, 1); afterType(true); applyLayout(); return }
         }
+        if (t == "," && suggestOk) {
+            // " ," -> ", " in every keyboard mode (a space typed before a comma is moved behind it). Only after a word.
+            val b = ic.getTextBeforeCursor(2, 0)?.toString()
+            if (b != null && b.length == 2 && b[1] == ' ' && isWordChar(b[0])) {
+                ic.deleteSurroundingText(1, 0)
+                ic.commitText(", ", 1)
+                afterType(true)
+                return
+            }
+        }
         ic.commitText(t, 1)
         afterType(true)
     }
 
     private fun isVowelChar(c: Char) = c in '\u0985'..'\u0994' || c in '\u09BE'..'\u09CC' || c == '\u09D7'
 
-    // Auto-correct (when switched on): the word before the cursor is replaced when Space is pressed, using the dictionary
-    // files (typed = corrected). Backspace right afterwards puts back what was typed.
-    private fun autoFix(w: String): String? {
+    /**
+     * Auto-correct (when switched on): the word before the cursor is replaced when Space is pressed. The learned-words file
+     * decides first (typed = corrected); English also fixes an unknown word that is one letter off a common word.
+     * A Capitalised word in mid-sentence (a name) or an ALL-CAPS word is never changed by that second rule.
+     * Backspace right afterwards puts back what was typed (and teaches the keyboard that word, see [undoFix]).
+     */
+    private fun autoFix(w: String, sentenceStart: Boolean): String? {
         if (!prefs.autoCorrect || !suggestOk || w.isEmpty() || w == noFixWord) return null
-        val f = dict.correct(w, mode)
+        val f = dict.correct(w, mode, sentenceStart)
         return if (f != null && f != w) f else null
+    }
+
+    /** Does the word that ends at the cursor begin a sentence (field start, new line, after ". ! ? ।")? */
+    private fun startsSentence(word: String): Boolean {
+        val b = currentInputConnection?.getTextBeforeCursor(word.length + 40, 0)?.toString() ?: return true
+        val head = if (b.endsWith(word)) b.substring(0, b.length - word.length) else b
+        var i = head.length
+        while (i > 0 && head[i - 1] == ' ') i--
+        if (i == 0) return true
+        val c = head[i - 1]
+        return c == '\n' || (i < head.length && (c == '.' || c == '!' || c == '?' || c == '।'))
     }
 
     private fun typeSpace() {
         val ic = currentInputConnection ?: return
+        // Two spaces in a row after a word = ". " (like most keyboards). Not after punctuation or at the start of a line,
+        // and never in password / e-mail / web-address fields.
+        if (suggestOk && buf.isEmpty()) {
+            val b = ic.getTextBeforeCursor(2, 0)?.toString()
+            if (b != null && b.length == 2 && b[1] == ' ' && (isWordChar(b[0]) || b[0] in ")]}\"'”’")) {
+                ic.deleteSurroundingText(1, 0)
+                ic.commitText(". ", 1)
+                afterType(true)
+                return
+            }
+        }
         var fixed: String? = null
         var orig = ""
         if (mode == Layouts.AVRO && buf.isNotEmpty()) {
             val w = Avro.convert(buf.toString())
             buf.setLength(0)
-            fixed = autoFix(w)
+            fixed = autoFix(w, true)
             orig = w
             ic.commitText((fixed ?: w) + " ", 1)
         } else {
             val w = wordBefore()
-            fixed = if (w.isNotEmpty()) autoFix(w) else null
+            fixed = if (w.isNotEmpty()) autoFix(w, startsSentence(w)) else null
             orig = w
             if (fixed != null) {
                 ic.deleteSurroundingText(w.length, 0)
@@ -1826,6 +2112,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 ic.commitText(" ", 1)
             }
         }
+        // learning on the go: a finished word that was left as typed is counted; typed often enough, it is taught
+        if (fixed == null && suggestOk && orig.isNotEmpty()) dict.learn(orig, mode)
         afterType(true)
         if (fixed != null) { fixPending = true; fixOrig = orig; fixNew = fixed }
     }
@@ -1840,6 +2128,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         ic.deleteSurroundingText(fixNew.length + 1, 0)
         ic.commitText(fixOrig, 1)
         noFixWord = fixOrig
+        // the user rejected the correction on purpose: this word is theirs, remember it (written as  word = word )
+        if (suggestOk && dict.teach(fixOrig, mode)) toast("Learned: $fixOrig")
         autoCaps()
         refreshSugg()
         return true
@@ -1919,7 +2209,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun refreshSugg() {
         var n: List<String> = emptyList()
         if (suggestOk && page == 0) {
-            val w = if (mode == Layouts.AVRO) (if (buf.isEmpty()) "" else Avro.convert(buf.toString())) else wordBefore()
+            val w = curWord()
             if (w.isNotEmpty() && w.any { it.isLetter() }) {
                 n = dict.slots(w, mode != Layouts.EN, mode)
                 if (mode == Layouts.AVRO && n.size == 3) {
@@ -1953,8 +2243,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             if (w.isNotEmpty()) ic.deleteSurroundingText(w.length, 0)
             ic.commitText("$s ", 1)
         }
-        // a mistake or short form that was fixed from the suggestion bar goes into the learned-words file
+        // a mistake or short form that was fixed from the suggestion bar goes into the learned-words file;
+        // tapping the typed word itself (the left slot) tells the keyboard "this word is right": it is taught as  word = word
         if (suggestOk && typed.isNotEmpty() && typed != s && dict.learnPair(typed, s, mode)) toast("Learned: $typed = $s")
+        else if (suggestOk && typed.isNotEmpty() && typed == s && dict.teach(typed, mode)) toast("Learned: $typed")
+        if (viewMode == 8) { viewMode = 0; renderBody() }
         fixPending = false
         noFixWord = ""
         tapState = 0

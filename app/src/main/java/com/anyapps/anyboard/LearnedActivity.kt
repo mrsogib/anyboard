@@ -11,7 +11,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
-/** Editor for the learned-words file:  typed = actual word  (one per line, sections [English] [Bijoy] [Avro]). */
+/** Editor for the learned-words file:  typed = right  (one per line, sections [English] and [Bangla]). */
 class LearnedActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -23,8 +23,8 @@ class LearnedActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(dp(12), dp(10), dp(12), dp(10))
         val hint = TextView(this)
-        hint.text = "typed = actual word, one per line (a mistake or a short form on the left, the real word on the right).\n" +
-            "[English] [Bijoy] [Avro] choose the keyboard. Lines with # are ignored.\nFile: " + d.learnedPath()
+        hint.text = "typed = right, one per line (a mistake or a short form on the left, the word you want on the right).\n" +
+            "A word on its own line = a correct word. [English] is for English, [Bangla] for Bijoy and Avro together. Lines with # are ignored.\nFile: " + d.learnedPath()
         hint.textSize = 12f
         root.addView(hint)
         val et = EditText(this)

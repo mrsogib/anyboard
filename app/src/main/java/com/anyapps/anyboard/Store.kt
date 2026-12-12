@@ -1,5 +1,6 @@
 package com.anyapps.anyboard
 
+import android.util.Log
 import android.content.Context
 import android.util.Base64
 import java.io.File
@@ -53,15 +54,15 @@ object Store {
                     }
                 }
             }
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "read failed", e) }
         dedupe(out)
         return out
     }
 
     // one writer at a time, and the new list goes to a temp file first, so the backup thread never reads a half-written file
+    /** Returns false when the list could not be saved (the previous file is then still intact, it is only replaced at the end). */
     @Synchronized
-    fun write(ctx: Context, list: List<Clip>) {
+    fun write(ctx: Context, list: List<Clip>): Boolean {
         try {
             val tmp = File(ctx.filesDir, "clips.dat.tmp")
             tmp.bufferedWriter(Charsets.UTF_8).use { w ->
@@ -71,7 +72,10 @@ object Store {
                 }
             }
             if (!tmp.renameTo(file(ctx))) { file(ctx).delete(); tmp.renameTo(file(ctx)) }
+            return true
         } catch (e: Exception) {
+            android.util.Log.w("AnyBoard.Store", "could not save the clipboard list", e)
+            return false
         }
     }
 }

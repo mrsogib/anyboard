@@ -1,5 +1,6 @@
 package com.anyapps.anyboard
 
+import android.util.Log
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -40,8 +41,8 @@ object Backup {
     fun sync(ctx: Context): String? {
         if (!Prefs(ctx).b("restored", false)) restoreOnce(ctx)   // a pending restore is tried first, so the file never stays stuck waiting for it
         val clips = Store.read(ctx)
-        // Until the old pins file has been read once (restoreOnce), the shared / chosen files are never overwritten:
-        // a fresh install has no pins yet and would replace the saved ones with an empty list.
+        // SAFETY GATE, intentional: until the old pins file has been read once (restoreOnce), the shared / chosen files are never
+        // overwritten. A fresh install has no pins yet and would otherwise replace the saved ones with an empty list.
         val safe = Prefs(ctx).b("restored", false)
         var where: String? = null
         if (safe && canAuto(ctx)) try {
@@ -49,22 +50,19 @@ object Backup {
             f.parentFile?.mkdirs()
             f.outputStream().use { write(clips, it) }
             where = f.absolutePath
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "sync failed", e) }
         if (safe) chosenUri(ctx)?.let { u ->
             try {
                 val os = try { ctx.contentResolver.openOutputStream(u, "wt") } catch (e: Exception) { ctx.contentResolver.openOutputStream(u, "w") }
                 os?.use { write(clips, it) }
                 where = where ?: u.toString()
-            } catch (e: Exception) {
-            }
+            } catch (e: Exception) { Log.w("AnyBoard", "sync failed", e) }
         }
         if (where == null) try {
             val f = localFile(ctx)
             f.outputStream().use { write(clips, it) }
             where = f.absolutePath
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) { Log.w("AnyBoard", "sync failed", e) }
         return where
     }
 
@@ -158,9 +156,9 @@ object Backup {
         var done = false
         if (canAuto(ctx)) {
             val f = autoFile()
-            if (f.exists()) { try { f.inputStream().use { read(ctx, it) }; done = true } catch (e: Exception) { } } else done = true
+            if (f.exists()) { try { f.inputStream().use { read(ctx, it) }; done = true } catch (e: Exception) { Log.w("AnyBoard", "restoreOnce failed", e) } } else done = true
         }
-        chosenUri(ctx)?.let { u -> try { ctx.contentResolver.openInputStream(u)?.use { read(ctx, it) }; done = true } catch (e: Exception) { } }
+        chosenUri(ctx)?.let { u -> try { ctx.contentResolver.openInputStream(u)?.use { read(ctx, it) }; done = true } catch (e: Exception) { Log.w("AnyBoard", "restoreOnce failed", e) } }
         if (done) p.put("restored", true)
     }
 }
