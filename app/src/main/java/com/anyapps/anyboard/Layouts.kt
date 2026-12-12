@@ -56,21 +56,26 @@ object Layouts {
     private const val SHSYM = "!@#\$%^&*()"
 
     /**
-     * Symbols behind the letter keys. They follow the symbol plate BY POSITION, so a key shows what sits at the same
-     * place on the plate:  q..p = the plate's 3rd row (10 keys),  a..l = its 4th row (9 keys).
-     * The first symbol is the key's own face on the plate, the rest are its extras. Keys z x c v b n m carry no symbol.
+     * OWNER REQUIREMENT [R1] (README, "Protected requirements"): the symbol positions below, the symbol plate in [build] and the
+     * shifted-Bijoy symbols are the owner's hand-made layout. They were lost once by a "tidy-up" and had to be recovered.
+     * NEVER move, merge, add or remove a symbol here without asking the owner first.
      *
-     *   3rd row:  ~  ;  √  -  =  [  ]  {  }  ∆       (the colon, underscore and plus sit behind ;  -  =  because
-     *                                                  the row only has room for 10 keys)
-     *   4th row:  "  '  °  ©  <  >  \  /  ?
+     * Symbols behind the letter keys. They follow the symbol plate BY POSITION: q..p = the plate's 3rd row, a..l = its 4th row.
+     * The first symbol is the key's own face on the plate, the rest are its extras. Each symbol sits behind exactly one letter
+     * key (no key repeats a symbol that another letter key already carries):
      *
-     * Keep this table and [build]'s symbol plate in sync: both were laid out from the owner's hand-drawn sketch.
-     * × and ★ are not here: they sit behind the * key of the symbol plate.
+     *   q w e r t y u i o p :   ~  :  ;  √  _  -  =  +  [  ]
+     *   a s d f g h j k l   :   "  '  °  ©  <  >  ∆  {  }
+     *   v b m               :   \  /  ?     (the 4th plate row's last three keys)
+     *
+     * Plate-only extras (× ★ on *, № on #, ∞ ‰ on %) sit behind the number row instead. Keep this table and the symbol
+     * plate in [build] in sync.
      */
     private val SYM = mapOf(
-        'q' to "~", 'w' to "; :", 'e' to "√", 'r' to "- _ — –", 't' to "= + ≠ ≈ ±", 'y' to "[", 'u' to "]", 'i' to "{", 'o' to "}", 'p' to "∆",
-        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "\\ |", 'k' to "/ ÷", 'l' to "?"
-    )
+        'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±", 'o' to "[", 'p' to "]",
+        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "∆", 'k' to "{", 'l' to "}",
+        'v' to "\\ |", 'b' to "/ ÷", 'm' to "?"
+    )   // left to right: ∆ { } on j k l, \ / ? on v b m; × and ★ are behind the * key of the symbol plate
 
     private val LAT = mapOf(
         'a' to "à á â ä æ ã å ā", 'e' to "è é ê ë ē ė ę", 'i' to "î ï í ī į ì", 'o' to "ô ö ò ó œ ø ō õ",
@@ -82,6 +87,12 @@ object Layouts {
         'n' to "ং \u0981 ঃ", 't' to "\u09CE", 'r' to "ঋ ৃ \u09DC \u09DD", 'y' to "\u09DF"
     )
 
+    // OWNER REQUIREMENT [R2]: the fractions / superscripts behind the digit keys 1..9 (English) are wanted. They were once removed
+    // by mistake. Do not remove them without asking.
+    private val NUMALT = listOf(
+        "¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "² ⅔ ⅖", "³ ¾ ⅗ ⅜", "⁴ ⅘", "⁵ ⅚ ⅝", "⁶", "⁷ ⅞", "⁸", "⁹"
+    )
+
     // Bijoy: vowel letters on the vowel-sign keys, extra marks. (ঁ is on Shift+hold of ন/ণ, ৎ on hold of ত.)
     private val BN_ALT = mapOf(
         "ঙ" to "ঃ", "া" to "আ অ", "ি" to "ই ঈ", "ু" to "উ ঊ", "ৃ" to "ঋ এ ঐ ও ঔ", "ত" to "\u09CE"
@@ -89,6 +100,8 @@ object Layouts {
     private val BN_SHIFT_ALT = mapOf("ন" to "\u0981")
 
     // ===== Bijoy layout table (checked against a physical Bijoy keyboard): "normal shifted" =====
+    // OWNER REQUIREMENT [R3]: Bijoy follows the basic HARDWARE Bijoy keyboard layout. Do not rearrange these keys.
+    // The shifted Bijoy plate also carries the same long-press symbols as the English key at that position ([bijoyKey] `hint`).
     private const val BJ1 = "ঙ ং,য \u09DF,ড ঢ,প ফ,ট ঠ,চ ছ,জ ঝ,হ ঞ,গ ঘ,\u09DC \u09DD"
     private const val BJ2 = "ৃ র\u09CD,ু ূ,ি ী,া অ,\u09CD ।,ব ভ,ক খ,ত থ,দ ধ"
     private const val BJ3 = "\u09CDর \u09CDয,ও ৗ,ে ৈ,র ল,ন ণ,স ষ,ম শ"
@@ -148,7 +161,7 @@ object Layouts {
                 bn && i == 6 -> "\u0981"   // Shift + hold 7 (&) = ঁ
                 else -> ""
             }
-            Key(ch.toString(), 1f, T_CHAR, "", face, 0, -1, behind)   // no long-press popup on the digits themselves (fractions / powers were removed on purpose)
+            Key(ch.toString(), 1f, T_CHAR, if (!bn && i < 9 && page == 0) NUMALT[i] else "", face, 0, -1, behind)
         })
         val sp = Key(name(mode), 5f, T_SPACE, ext = true)
         val enter = Key("", 1.5f, T_ENTER, icon = Icons.ENTER, hold = 6, ext = true)
@@ -186,16 +199,16 @@ object Layouts {
             // $ and ৳: the one that matches the keyboard is on the face, the other is behind.
             val cur = if (bn) sk("৳", "$") else sk("$", "৳")
             rows.add(listOf(sk("!"), sk("@"), sk("#", "№"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*", "× ★"), sk("("), sk(")")))
-            // 3rd row: 10 keys. ":", "_" and "+" are not on their own keys, they sit behind ";", "-" and "=".
+            // OWNER REQUIREMENT [R1]: 3rd row (10 keys) and 4th row (9 keys + backspace) are the owner's plate. Ask before changing.
+            // Every symbol has its own key; a few extras sit behind them.
             rows.add(listOf(
-                sk("~"), sk(";", ":"), sk("√"), sk("-", "_ — –"), sk("=", "+ ≠ ≈ ±"), sk("["), sk("]"), sk("{"), sk("}"), sk("∆")
+                sk("~"), sk(":"), sk(";"), sk("√"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("[", "{"), sk("]", "}")
             ))
             // the backspace is as wide as the average of a normal key and Enter; the other nine keys give the space
             val w9 = (10f - (1f + 1.5f) / 2f) / 9f
-            // 4th row: 9 keys + backspace. < > come before \ / ? so that \ / ? are the last three keys.
             rows.add(listOf(
-                sk("\"", w = w9), sk("'", "`", w = w9), sk("°", "• ¶", w = w9), sk("©", "® ™ ✓", w = w9),
-                sk("<", "« ‹", w = w9), sk(">", "» ›", w = w9), sk("\\", "|", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
+                sk("\"", w = w9), sk("'", "`", w = w9), sk("°", "• ¶", w = w9), sk("©", "® ™ ✓", w = w9), sk("\\", "|", w = w9),
+                sk("<", "« ‹", w = w9), sk(">", "» ›", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
                 Key("", (1f + 1.5f) / 2f, T_DEL, icon = Icons.DEL)
             ))
             rows.add(listOf(Key("ABC", 1.5f, T_ABC, ext = true), Key(",", 1f, T_CHAR, ";"), sp, Key(".", 1f, T_CHAR, "…"), enter))

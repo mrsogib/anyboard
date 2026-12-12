@@ -370,7 +370,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private val TB_W = 44   // dp: width of every toolbar button
-    private val MENU_SCALE = 0.55f   // menu plate tiles: share of the old size
+    // OWNER REQUIREMENT [R9]: main menu plate tiles are 25 % bigger than before (0.55 x 1.25 = 0.6875). Do not shrink them back.
+    private val MENU_SCALE = 0.6875f   // menu plate tiles: share of the old size
 
     // Floating keys keep the proportions of the regular portrait keyboard: only the width is chosen, the height follows.
     private fun shortSide() = minOf(dm.widthPixels, dm.heightPixels)
@@ -566,25 +567,42 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return dict.more(w, mode != Layouts.EN, mode, 10)
     }
 
-    /** The list behind the arrow: a two-column grid of the matches (viewMode 8). Tapping one works like tapping the bar. */
+    /** Height of one key row of the keyboard (the row pitch), for the regular and the floating keyboard alike. */
+    private fun keyRowH(): Int =
+        if (prefs.floating) floatH() / rowsCount()
+        else (dp(50) * prefs.height / 100f * (if (landscape()) 0.8f else 1f)).toInt()
+
+    /**
+     * The list behind the arrow: a two-column grid of the matches (viewMode 8). Tapping one works like tapping the bar.
+     *
+     * OWNER REQUIREMENT [R8] (see README, "Protected requirements"): every tile row is exactly as high as a key row of the
+     * keyboard ([keyRowH]), whatever the number of words. Do NOT let the rows stretch to fill the plate (a few words then
+     * made huge boxes). Taller lists scroll instead.
+     */
     private fun moreView(): View {
         val words = moreWords()
+        val rowH = keyRowH()
         val g = LinearLayout(this)
         g.orientation = LinearLayout.VERTICAL
-        g.setBackgroundColor(pal.bg)
-        g.setPadding(dp(6), dp(6), dp(6), dp(6))
+        g.setPadding(dp(6), dp(3), dp(6), dp(3))
         var row: LinearLayout? = null
         words.forEachIndexed { i, w ->
             if (i % 2 == 0) {
                 row = LinearLayout(this)
-                g.addView(row, ll(-1, 0, 1f))
+                g.addView(row, ll(-1, rowH))
             }
             val tv = textTile(w)
+            tv.setSingleLine()
+            tv.ellipsize = TextUtils.TruncateAt.END
             tv.setOnClickListener { pick(w) }
             row?.addView(tv, mgn(ll(0, -1, 1f), 3))
         }
         if (words.size % 2 == 1) row?.addView(View(this), ll(0, -1, 1f))
-        return g
+        val sv = ScrollView(this)
+        sv.setBackgroundColor(pal.bg)
+        sv.isVerticalScrollBarEnabled = false
+        sv.addView(g, FrameLayout.LayoutParams(-1, -2))
+        return sv
     }
 
     private fun renderBody() {
@@ -883,7 +901,15 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         col.orientation = LinearLayout.VERTICAL
         col.background = rr(pal.pop, 18f)
         col.setPadding(dp(4), dp(4), dp(4), dp(4))
+        // OWNER REQUIREMENT [R10]: a thin divider line between the options of this popup (not before the first one).
         fun item(t: String, on: Boolean, a: () -> Unit) {
+            if (col.childCount > 0) {
+                val d = View(this)
+                d.setBackgroundColor((pal.text and 0x00FFFFFF) or 0x33000000)
+                val dl = ll(-1, maxOf(1, dp(1)))
+                dl.setMargins(dp(12), 0, dp(12), 0)
+                col.addView(d, dl)
+            }
             val tv = TextView(this)
             tv.text = (if (on) "✓  " else "     ") + t
             tv.textSize = 16f
@@ -976,93 +1002,20 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
      * An arrow of the Select plate.
      *  - one tap: one [step]
      *  - hold: the long [jump] (start / end of the line or of the text)
-     *  - double tap (a second press within 320 ms): [dbl], a bigger jump: a word (Left / Right) or a paragraph (Up / Down).
-     *    The first tap of the pair has already made its own single step; [dbl] continues from there, which gives the same
-     *    result as the usual Ctrl + arrow of a computer keyboard.
-     * With Select switched on every one of these extends the selection instead of moving the caret.
+     * OWNER REQUIREMENT [R5] (README, "Protected requirements"): there is NO double tap on the Select plate buttons, on purpose.
+     * Do not add one back. With Select switched on, tap and hold extend the selection instead of moving the caret.
      */
-    private fun arrowTile(icon: Int, step: () -> Unit, jump: () -> Unit, dbl: (() -> Unit)? = null): FrameLayout {
+    private fun arrowTile(icon: Int, step: () -> Unit, jump: () -> Unit): FrameLayout {
         val f = iconOnly(icon)
         val r = Runnable { jump() }
-        var lastDown = 0L
         f.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    flushAvro()
-                    val now = SystemClock.uptimeMillis()
-                    if (dbl != null && now - lastDown < 320L) { lastDown = 0L; dbl() }
-                    else { lastDown = now; step(); rh.postDelayed(r, 450) }
-                }
+                MotionEvent.ACTION_DOWN -> { flushAvro(); step(); rh.postDelayed(r, 450) }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rh.removeCallbacks(r)
             }
             true
         }
         return f
-    }
-
-    /** The end of the selection that moves: the caret, or in Select mode the end that is not the anchor. */
-    private fun movingEnd(): Int {
-        val anchor = if (selAnchor >= 0) selAnchor else minOf(selA, selB)
-        return if (selMode) (if (selA == anchor) selB else selA)
-            else if (selA != selB) selB else selA
-    }
-
-    /**
-     * Double tap on Left / Right: jump by a whole word, like Ctrl + arrow.
-     * From the middle of a word it goes to that word's start (Left) or end (Right); from the edge of a word it goes on to the
-     * previous word's start / next word's end. With Select on, the selection stretches from its anchor to there.
-     */
-    private fun wordJump(dir: Int) {
-        val ic = currentInputConnection ?: return
-        try {
-            val base = movingEnd()
-            ic.setSelection(base, base)   // the text window is read around the caret, so put it where the moving end is
-            var n = 0
-            if (dir < 0) {
-                val t = ic.getTextBeforeCursor(300, 0)?.toString() ?: ""
-                var i = t.length
-                while (i > 0 && !isWordChar(t[i - 1])) i--      // spaces / punctuation first...
-                while (i > 0 && isWordChar(t[i - 1])) i--       // ...then the letters of the word
-                n = -(t.length - i)
-            } else {
-                val t = ic.getTextAfterCursor(300, 0)?.toString() ?: ""
-                var i = 0
-                while (i < t.length && !isWordChar(t[i])) i++
-                while (i < t.length && isWordChar(t[i])) i++
-                n = i
-            }
-            moveTo(maxOf(0, base + n))
-        } catch (e: Exception) {
-            Log.w("AnyBoard", "word jump failed", e)
-        }
-    }
-
-    /**
-     * Double tap on Up / Down: jump to the previous / next Enter (line break) in the text.
-     * Up lands just after the previous Enter (the start of this paragraph, or of the one above when already there);
-     * Down lands just before the next Enter. With no Enter left it goes to the start / end of the text.
-     */
-    private fun paragraphJump(dir: Int) {
-        val ic = currentInputConnection ?: return
-        try {
-            val base = movingEnd()
-            ic.setSelection(base, base)
-            if (dir < 0) {
-                val t = ic.getTextBeforeCursor(20000, 0)?.toString() ?: ""
-                var end = t.length
-                if (end > 0 && t[end - 1] == '\n') end--          // already at a paragraph start: look one paragraph further up
-                val k = t.lastIndexOf('\n', end - 1)
-                moveTo(if (k < 0) maxOf(0, base - t.length) else base - (t.length - (k + 1)))
-            } else {
-                val t = ic.getTextAfterCursor(20000, 0)?.toString() ?: ""
-                var from = 0
-                if (t.isNotEmpty() && t[0] == '\n') from = 1        // already at a paragraph end: look one paragraph further down
-                val k = t.indexOf('\n', from)
-                moveTo(if (k < 0) base + t.length else base + k)
-            }
-        } catch (e: Exception) {
-            Log.w("AnyBoard", "paragraph jump failed", e)
-        }
     }
 
     private fun panelW() = if (prefs.floating) floatW() else if (prefs.oneHand != 0) (dm.widthPixels * 0.82f).toInt() else dm.widthPixels
@@ -1273,7 +1226,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // Joystick: four equal arrow buttons around the Select button, then one column of equal buttons.
-    // Tap: one step.  Double tap: Left / Right = word, Up / Down = paragraph (Enter to Enter).
+    // Tap: one step (no double tap).
     // Hold an arrow: Left / Right = start / end of the line, Up / Down = start / end of the text.
     private fun editView(): View {
         val main = LinearLayout(this)
@@ -1282,10 +1235,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         main.setPadding(dp(14), dp(3), dp(14), dp(3))
 
         fun round(v: View, c: Int = pal.key): View { v.background = rr(c, 28f); return v }
-        val left = round(arrowTile(Icons.LEFT, { moveBy(-1, selMode) }, { lineJump(false) }, { wordJump(-1) }))
-        val right = round(arrowTile(Icons.RIGHT, { moveBy(1, selMode) }, { lineJump(true) }, { wordJump(1) }))
-        val up = round(arrowTile(Icons.UP, { moveLine(-1, selMode) }, { moveTo(0) }, { paragraphJump(-1) }))
-        val down = round(arrowTile(Icons.DOWN, { moveLine(1, selMode) }, { moveTo(docEnd()) }, { paragraphJump(1) }))
+        val left = round(arrowTile(Icons.LEFT, { moveBy(-1, selMode) }) { lineJump(false) })
+        val right = round(arrowTile(Icons.RIGHT, { moveBy(1, selMode) }) { lineJump(true) })
+        val up = round(arrowTile(Icons.UP, { moveLine(-1, selMode) }) { moveTo(0) })
+        val down = round(arrowTile(Icons.DOWN, { moveLine(1, selMode) }) { moveTo(docEnd()) })
         val sel = textTile("Select", if (selMode) pal.accent else pal.key, if (selMode) onColor(pal.accent) else pal.text)
         sel.background = rr(if (selMode) pal.accent else pal.key, 28f)
         sel.setOnClickListener {
@@ -1464,6 +1417,26 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             clips.remove(last)
         }
         saveClips()
+    }
+
+    /**
+     * OWNER REQUIREMENT [R7] (see README, "Protected requirements"): unpinning a pinned TEXT puts it back on the clipboard list
+     * as if it had just been copied: a new timestamp, so it sits at the top and stays for the normal 6 hours ([sixHours])
+     * instead of being dropped at once because its old time-stamp is long past. A pinned PICTURE is only a link, so
+     * unpinning it just removes it. Returns the new clip (null for a picture). A text that is not pinned is left alone.
+     */
+    private fun unpinClip(c: Clip): Clip? {
+        if (c.kind == 1) { clips.remove(c); return null }
+        if (!c.pin) return c
+        val nt = Store.normText(c.data)
+        clips.removeAll { it === c || (it.kind == 0 && Store.normText(it.data) == nt) }
+        val fresh = Clip(System.currentTimeMillis(), false, 0, c.data)
+        clips.add(0, fresh)
+        while (clips.count { !it.pin } > 40) {
+            val last = clips.lastOrNull { !it.pin && it !== fresh } ?: break
+            clips.remove(last)
+        }
+        return fresh
     }
 
     private fun deleteClip(c: Clip) {
@@ -1790,8 +1763,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         f.tag = Pair(src, pinned)   // decoded later, only if the cell is on screen (loadVisibleThumbs)
         f.addView(iv, FrameLayout.LayoutParams(-1, -1))
         if (c != null) {
-            val pin = IconView(this, Icons.PIN_ON, pal.accent, pal.pop, 0.34f)
-            val pl = FrameLayout.LayoutParams(dp(28), dp(28))
+            // OWNER REQUIREMENT [R6]: a pinned picture always shows the pin badge (round chip, top-right corner).
+            val pin = IconView(this, Icons.PIN_ON, pal.accent, pal.pop, 0.38f)
+            val pl = FrameLayout.LayoutParams(dp(30), dp(30))
             pl.gravity = Gravity.TOP or Gravity.END
             f.addView(pin, pl)
             clipViews[c] = f
@@ -1813,17 +1787,22 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     // Cards are at most two thirds of the plate high. A long press opens the popup and makes this card's text scrollable.
     private fun card(c: Clip): View {
-        val f = LinearLayout(this)
-        f.orientation = LinearLayout.HORIZONTAL
+        val f = FrameLayout(this)
         val tv = TextView(this)
         tv.text = c.data.take(1500)
         tv.maxHeight = (body?.layoutParams?.height ?: bodyHeight()) * 2 / 3
         tv.textSize = 13f
         tv.setTextColor(pal.text)
-        tv.setPadding(dp(6), dp(4), dp(4), dp(4))
+        tv.setPadding(dp(6), dp(4), if (c.pin) dp(22) else dp(4), dp(4))   // room for the pin badge
         tv.minWidth = dp(40)
-        f.addView(tv, ll(-2, -2))   // the card is as wide as its text (up to its column), so short items stay small
-        if (c.pin) f.addView(IconView(this, Icons.PIN_ON, pal.accent, 0, 0.34f), ll(dp(22), dp(22)))
+        f.addView(tv, FrameLayout.LayoutParams(-2, -2))   // the card is as wide as its text (up to its column), so short items stay small
+        // OWNER REQUIREMENT [R6]: a pinned text always shows the pin badge in its top-right corner. It is an overlay on purpose:
+        // when it sat beside the text, a long text pushed it out of the card and it vanished.
+        if (c.pin) {
+            val pl = FrameLayout.LayoutParams(dp(22), dp(22))
+            pl.gravity = Gravity.TOP or Gravity.END
+            f.addView(IconView(this, Icons.PIN_ON, pal.accent, 0, 0.4f), pl)
+        }
         f.tag = tv
         clipViews[c] = f
         paintClip(c)
@@ -1832,7 +1811,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         f.setOnLongClickListener {
             if (!clipSelMode) {
                 val p = itemMenu(f, c.pin, onPaste = { paste() },
-                    onPin = { c.pin = !c.pin; saveClips(); renderBody() },
+                    onPin = { if (c.pin) unpinClip(c) else c.pin = true; saveClips(); renderBody() },
                     onDelete = { deleteClip(c); renderBody() }, onSelect = { startSel(c) })
                 if (p != null) activateCard(f, tv, c)
             }
@@ -1871,7 +1850,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val all = clips.filter { it.kind == 1 || it in texts }
         act("All") { clipSel.clear(); clipSel.addAll(all); renderBody() }
         act("Pin") { clipSel.forEach { it.pin = true }; saveClips(); renderBody() }
-        act("Unpin") { clipSel.forEach { it.pin = false }; clips.removeAll { it.kind == 1 && !it.pin }; saveClips(); renderBody() }
+        act("Unpin") {
+            val fresh = clipSel.toList().mapNotNull { unpinClip(it) }   // texts come back as new clipboard entries, pictures just go
+            clipSel.clear(); clipSel.addAll(fresh)
+            saveClips(); renderBody()
+        }
         act("Delete") { clips.removeAll(clipSel); clipSel.clear(); saveClips(); renderBody() }
         act("Done", pal.accent, onColor(pal.accent)) { clipSelMode = false; clipSel.clear(); renderBody() }
         return r

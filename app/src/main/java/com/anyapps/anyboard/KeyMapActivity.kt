@@ -1,6 +1,7 @@
 package com.anyapps.anyboard
 
 import android.app.Activity
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
@@ -33,8 +34,17 @@ class KeyMapActivity : Activity() {
         fun tabBtn(t: String, i: Int) {
             val bt = Button(this)
             bt.text = t
-            bt.isEnabled = tab != i
-            bt.setOnClickListener { tab = i; show() }
+            // OWNER REQUIREMENT [R4] (see README, "Protected requirements"): the ACTIVE tab must be easy to see (solid blue,
+            // white bold text); the inactive tab keeps the plain default button look. Do not go back to a disabled button.
+            if (tab == i) {
+                val bg = GradientDrawable()
+                bg.setColor(0xFF1A73E8.toInt())
+                bg.cornerRadius = dp(8).toFloat()
+                bt.background = bg
+                bt.setTextColor(0xFFFFFFFF.toInt())
+                bt.setTypeface(bt.typeface, Typeface.BOLD)
+            }
+            bt.setOnClickListener { if (tab != i) { tab = i; show() } }
             tabs.addView(bt, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
         tabBtn("Avro (অভ্র)", 0)
