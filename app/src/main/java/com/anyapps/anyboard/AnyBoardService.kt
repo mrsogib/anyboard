@@ -59,6 +59,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var panel: LinearLayout? = null
     private var body: FrameLayout? = null
     private var bar: LinearLayout? = null
+    private var grip: View? = null
     private var mode = 0
     private var page = 0
 
@@ -129,7 +130,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         loadClips()
         scheduleBackup()   // creates the pins file the first time
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val l = ClipboardManager.OnPrimaryClipChangedListener {
+        cm.addPrimaryClipChangedListener {
             try {
                 syncClipboard()
                 chipUsedTs = 0L
@@ -137,17 +138,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             } catch (e: Exception) {
             }
         }
-        clipListener = l
-        cm.addPrimaryClipChangedListener(l)
     }
-
-    // kept so it can be removed: an old listener must never keep writing with a stale clip list
-    private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
 
     override fun onDestroy() {
         super.onDestroy()
-        try { clipListener?.let { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(it) } } catch (e: Exception) { }
-        clipListener = null
         dict.save()
         if (instance === this) instance = null
     }
@@ -322,35 +316,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // the floating keyboard remembers its own place and size for portrait and for landscape
     private fun fk(n: String) = if (landscape()) n + "_l" else n
 
-    /** the grip row under the floating keys: as high as the toolbar and the regular bottom row */
-    private fun floatBarH() = barH()
-
-    /** the bar height set in Settings (at the normal keyboard size) */
-    private fun barBase() = dp(prefs.barDp)
-
-    // The bars follow the real size of the keyboard: Keyboard height % (and landscape) in regular mode,
-    // the width in floating mode (floatWidth > 0). At the normal size they are exactly the Settings value.
-    private fun barScaleFor(floatWidth: Int): Float =
-        if (floatWidth > 0) floatWidth.toFloat() / shortSide() * prefs.height / 100f
-        else prefs.height / 100f * (if (landscape()) 0.8f else 1f)
-
-    private fun barHFor(floatWidth: Int): Int = maxOf(minOf(barBase(), dp(22)), (barBase() * barScaleFor(floatWidth)).toInt())
-
-    private fun barScale(): Float = barScaleFor(if (prefs.floating) floatW() else 0)
-
-    /** toolbar row, the bottom row of the regular keyboard and the grip row of the floating one: one shared height */
-    private fun barH() = barHFor(if (prefs.floating) floatW() else 0)
-
-    /** after the keyboard size changed: the toolbar and the bottom row get the new height */
-    private fun applyBarHeights() {
-        val b = bar ?: return
-        val lp = b.layoutParams
-        lp.height = barH()
-        b.layoutParams = lp
-        kv?.bottomPad = if (prefs.floating) 0 else barH()
-        kv?.requestLayout()
-        refreshBar()
-    }
+    /** toolbar row, the bottom row of the regular keyboard and the grip row of the floating one: one shared height (Settings) */
+    private fun barH() = dp(prefs.barDp)
 
     private val TB_W = 44   // dp: width of every toolbar button
     private val MENU_SCALE = 0.55f   // menu plate tiles: share of the old size
@@ -360,9 +327,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun floatRatio() = rowsCount() * dp(50) * prefs.height / 100f / shortSide()
 
-    // never wider than the normal (portrait) keyboard, never narrower than 2/3 of it
+    // never bigger than the regular keyboard (the width of the portrait screen) and never smaller than 2/3 of it
     private fun floatMaxW(): Int {
-        val room = dm.heightPixels - barBase() * 2 - dp(8)          // what is left for the keys on this screen
+        val room = dm.heightPixels - 2 * barH() - dp(8)          // what is left for the keys on this screen
         return minOf(shortSide(), (room / floatRatio()).toInt())
     }
 
@@ -374,7 +341,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun floatH(): Int = floatKeysH(floatW())
 
-    private fun floatTotalH() = barH() + floatH() + floatBarH()
+    /** the toolbar and the grip row of the floating keyboard shrink with it, like the keys do */
+    private fun fBar(w: Int) = maxOf(dp(16), (barH() * w.toFloat() / shortSide()).toInt())
+
+    /** 1 for the regular keyboard; the floating one is between 2/3 and 1 */
+    private fun barScale(): Float = if (prefs.floating) (floatW().toFloat() / shortSide()).coerceIn(0.5f, 1f) else 1f
+
+    private fun floatTotalH(): Int { val w = floatW(); return 2 * fBar(w) + floatKeysH(w) }
 
     private fun bodyHeight(): Int {
         var rowH = dp(50) * prefs.height / 100f
@@ -388,7 +361,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val sw = dm.widthPixels
         val floating = prefs.floating
         val one = if (floating) 0 else prefs.oneHand
-        val barPx = barH()   // ONE value: the toolbar row and the row under the keys can never differ
+        val barPx = if (floating) fBar(floatW()) else barH()   // ONE value: the toolbar row and the row under the keys (or the grip row) can never differ
         val k = KeyboardView(this)
         k.listener = this
         k.pal = pal
@@ -413,7 +386,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         panel = pn
         pn.addView(b, ll(-1, barPx))
         pn.addView(bd, ll(-1, if (floating) floatH() else bodyHeight()))
-        if (floating) pn.addView(floatBar(), ll(-1, floatBarH()))   // grip bar; its height is a setting
+        if (floating) {   // grip bar: as high as the toolbar
+            val g = floatBar()
+            grip = g
+            pn.addView(g, ll(-1, barPx))
+        }
         // regular mode: the bottom strip lives inside the keyboard view (its upper half still acts as Space / Enter / ?123)
         val radius = dp(if (floating) 18 else 14).toFloat()
         pn.clipToOutline = true
@@ -501,14 +478,19 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                         val bl = bd.layoutParams
                         bl.height = floatKeysH(nw)
                         bd.layoutParams = bl
-                        val bh = barHFor(nw)   // toolbar and grip row shrink / grow with the keys
-                        for (ci in intArrayOf(0, 2)) pn.getChildAt(ci)?.let { c -> val q = c.layoutParams; q.height = bh; c.layoutParams = q }
-                        lp.topMargin = lp.topMargin.coerceIn(0, maxOf(0, dm.heightPixels - (bh + bl.height + bh)))
+                        val hb = fBar(nw)   // the toolbar and the grip row follow the size
+                        for (v2 in listOf<View?>(bar, grip)) {
+                            if (v2 == null) continue
+                            val l2 = v2.layoutParams
+                            l2.height = hb
+                            v2.layoutParams = l2
+                        }
+                        lp.topMargin = lp.topMargin.coerceIn(0, maxOf(0, dm.heightPixels - (2 * hb + bl.height)))
                         pn.layoutParams = lp
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         prefs.put(fk("fw"), lp.width); prefs.put(fk("fx"), lp.leftMargin); prefs.put(fk("fy"), lp.topMargin)
-                        refreshBar()
+                        refreshBar()   // the buttons and the text of the bar get the new size
                     }
                 }
             }
@@ -652,7 +634,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val b = bar ?: return
         b.removeAllViews()
         // keys: opens the menu | menu: closes it | any other plate: back to the keys
-        val tbw = maxOf(dp(30), (dp(TB_W) * minOf(1f, barScale())).toInt())   // button width: follows a smaller keyboard
+        val sc = barScale()   // floating keyboard: the bar's buttons and texts follow its size
+        val tbw = (dp(TB_W) * sc).toInt()
         val menuBtn = pill(Icons.GRID)   // always the same 4-square icon, on every plate
         menuBtn.setOnClickListener {
             selMode = false; selAnchor = -1
@@ -665,14 +648,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 val tv = TextView(this)
                 tv.text = s
                 tv.setTextColor(pal.text)
-                tv.textSize = 15f
+                tv.textSize = (15f * sc).coerceAtLeast(11f)
                 tv.gravity = Gravity.CENTER
                 tv.setSingleLine()
                 if (i == 1) tv.setTypeface(tv.typeface, android.graphics.Typeface.BOLD)
                 if (s.isNotEmpty()) {
                     tv.setOnClickListener { pick(s) }
                     tv.setOnLongClickListener {
-                        if (dict.forgetLearned(s, mode) || dict.forget(s)) { toast("Forgot \"$s\""); sugg = emptyList(); refreshSugg() }
+                        if (dict.forget(s, typedWord())) { toast("Forgot \"$s\""); sugg = emptyList(); refreshSugg() }
                         true
                     }
                 }
@@ -692,7 +675,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 val tv = TextView(this)
                 val one = ct.data.replace('\n', ' ')
                 tv.text = one.take(60)
-                tv.textSize = 13f
+                tv.textSize = (13f * sc).coerceAtLeast(10f)
                 tv.setTextColor(pal.text)
                 tv.gravity = Gravity.CENTER
                 tv.setSingleLine()
@@ -722,9 +705,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
         if (chips == 0) {
             val shown = prefs.order().filter { id -> prefs.opt("tb", id) && !(id == "resize" && prefs.floating) }
-            // every button has the same precise width; the free width is shared out evenly between them
+            // every button has the same precise width; the width that is left over is shared evenly:
+            // before the first button, between the buttons and after the last one
             val room = panelW() - tbw - dp(4)
-            val pw = if (shown.isEmpty()) tbw else minOf(tbw, room / shown.size - dp(8)).coerceAtLeast(dp(20))
+            val pw = if (shown.isEmpty()) tbw else minOf(tbw, room / shown.size - dp(4)).coerceAtLeast(dp(20))
             shown.forEach { id ->
                 b.addView(View(this), ll(0, -1, 1f))
                 val v = pill(ICON[id] ?: Icons.GRID)
@@ -834,7 +818,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         col.addView(tile, ll(w, h))
         val tv = TextView(this)
         tv.text = label
-        tv.textSize = 10.5f
+        tv.textSize = 11f
         tv.setTextColor(pal.text)
         tv.gravity = Gravity.CENTER
         tv.setSingleLine()
@@ -906,10 +890,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val bodyH = body?.layoutParams?.height ?: bodyHeight()
         val maxH = (bodyH - dp(6)) / rows - dp(6) - dp(15)    // the name sits under the tile
         val maxW = (panelW() - dp(24)) / per - dp(6)
-        val big = minOf(dp(110), maxW, maxH * 4 / 3).coerceAtLeast(dp(56))
-        val tileW = (big * MENU_SCALE).toInt()
+        val cellW = minOf(dp(110), maxW, maxH * 4 / 3).coerceAtLeast(dp(56))
+        val tileW = (cellW * MENU_SCALE).toInt()
         val tileH = tileW * 3 / 4
-        val cellW = tileW + dp(20)   // the tiles sit close together; the name below may be a little wider than its tile
+        val slot = minOf(cellW, maxOf(tileW + dp(12), dp(84)))   // one item = tile + name, no wider than the tile needs (the name still fits)
         var i = 0
         for (r in 0 until rows) {
             val row = LinearLayout(this)
@@ -924,9 +908,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     "float" -> if (prefs.floating) "Floating: on" else "Floating: off"
                     else -> SHORT[id] ?: id
                 }
-                val t = menuTile(ICON[id] ?: Icons.GRID, label, tileW, tileH, cellW)
+                val t = menuTile(ICON[id] ?: Icons.GRID, label, tileW, tileH, slot)
                 t.setOnClickListener { runOpt(id) }
-                row.addView(t, mgn(ll(cellW, -2), 3))
+                row.addView(t, mgn(ll(slot, -2), 2))
             }
             i += cnt
             if (cnt > 0) col.addView(row, ll(-1, 0, 1f))
@@ -944,7 +928,6 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             val l = bd.layoutParams
             l.height = bodyHeight()
             bd.layoutParams = l
-            applyBarHeights()
         }
         val r = LinearLayout(this)
         r.orientation = LinearLayout.HORIZONTAL
@@ -1197,18 +1180,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return col
     }
 
-    // ---- hold actions on a z x c v y (only after Shift was tapped) and the 0 key
+    // ---- hold actions on z x c v y a (only after Shift was tapped) and Enter
     override fun onHold(action: Int) {
         swipeBest = null
         flushAvro()
         if (currentInputConnection == null) return
         when (action) {
-            1 -> sendKey(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON)
+            1 -> sendKey(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON)   // the app's own editor keeps the undo / redo steps (as many as it has)
             2 -> doCopy(false)
             3 -> doPaste()
-            5 -> sendKey(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
+            4 -> doCopy(true)
             7 -> selectAll()
-            8 -> doCopy(true)
+            5 -> sendKey(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
             6 -> { viewMode = 7; renderBody() }   // long-press Enter
         }
         tapState = 0
@@ -1222,7 +1205,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun loadClips() {
         clips.clear()
         val now = System.currentTimeMillis()
-        Store.read(this).forEach { if (it.pin || now - it.ts <= sixHours()) clips.add(it) }
+        Store.dedupe(Store.read(this)).forEach { if (it.pin || now - it.ts <= sixHours()) clips.add(it) }
     }
 
     private fun pruneClips() {
@@ -1253,10 +1236,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun addClip(t: String) {
         if (t.isBlank() || t.length > 50_000_000) return
         prefs.put("lastclip", clipSig(t))
-        val nt = Store.normText(t)
-        val same = clips.filter { it.kind == 0 && Store.normText(it.data) == nt }
-        val pin = same.any { it.pin }   // the same text copied again keeps its pin; it is never listed twice
-        clips.removeAll(same.toSet())
+        val old = clips.firstOrNull { it.kind == 0 && it.data == t }
+        val pin = old?.pin ?: false
+        if (old != null) clips.remove(old)
         clips.add(0, Clip(System.currentTimeMillis(), pin, 0, t))
         val now = System.currentTimeMillis()
         clips.removeAll { !it.pin && now - it.ts > sixHours() }
@@ -1451,7 +1433,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun pinShot(u: String) {
         val path = pathOf(u)
         if (path == null) { toast("Couldn't find that picture file"); return }
-        clips.add(0, Clip(System.currentTimeMillis(), true, 1, path))
+        val old = clips.firstOrNull { it.kind == 1 && it.data == path }
+        if (old != null) old.pin = true   // already in the list: the same picture is never added a second time
+        else clips.add(0, Clip(System.currentTimeMillis(), true, 1, path))
         saveClips()
         renderBody()
     }
@@ -1674,9 +1658,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (clipSelMode) col.addView(clipBar(texts), ll(-1, dp(34)))   // no Clear button: wiping everything in one tap is too risky
 
         val pinnedImgs = clips.filter { it.kind == 1 }
+        // a screenshot that is pinned is shown once, as the pinned one
         val pinnedPaths = pinnedImgs.map { it.data }.toSet()
-        // a pinned screenshot is the pinned item only: it is not listed a second time among the latest screenshots
-        val live = if (hasMediaPerm()) recentShots(360, 4).filter { u -> u !in hiddenShots && pathOf(u).let { p -> p == null || p !in pinnedPaths } } else emptyList()
+        val live = if (hasMediaPerm()) recentShots(360, 8).filter { it !in hiddenShots && (pinnedPaths.isEmpty() || (pathOf(it) ?: "") !in pinnedPaths) }.take(4) else emptyList()
         if (pinnedImgs.isNotEmpty() || live.isNotEmpty()) {
             val hs = HorizontalScrollView(this)
             hs.isHorizontalScrollBarEnabled = false
@@ -1742,11 +1726,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return b.substring(i)
     }
 
+    private fun learnPrev() {
+        if (mode == Layouts.AVRO) return
+        val w = wordBefore()
+        if (w.length >= 3) dict.learn(w)
+    }
+
     private fun flushAvro() {
         if (buf.isEmpty()) return
         val w = Avro.convert(buf.toString())
         buf.setLength(0)
         currentInputConnection?.commitText(w, 1)
+        dict.learn(w)
     }
 
     private fun afterType(auto: Boolean) {
@@ -1778,6 +1769,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             return
         }
         if (mode == Layouts.AVRO) flushAvro()
+        if (mode == Layouts.AVRO && page == 0 && (t == "," || t == "'") && avroHasant(ic, t)) { afterType(true); return }
+        if (t.isNotEmpty() && !isWordChar(t[0])) learnPrev()
         if (mode == Layouts.BIJOY && page == 0) {
             // after the hasant key a vowel key gives the full vowel: the hasant that was just typed is taken back
             if (hasant && t.isNotEmpty() && isVowelChar(t[0]) && ic.getTextBeforeCursor(1, 0)?.toString() == "\u09CD") ic.deleteSurroundingText(1, 0)
@@ -1787,6 +1780,25 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
         ic.commitText(t, 1)
         afterType(true)
+    }
+
+    private fun isBnConsonant(c: Char) = c in '\u0995'..'\u09B9' || c in '\u09DC'..'\u09DF'
+
+    // Avro key map: the hasant (্) is typed as  ,,  or  '  right after a consonant
+    private fun avroHasant(ic: android.view.inputmethod.InputConnection, t: String): Boolean {
+        if (t == "'") {
+            val b = ic.getTextBeforeCursor(1, 0)?.toString() ?: return false
+            if (b.isEmpty() || !isBnConsonant(b[0])) return false
+            ic.commitText("\u09CD", 1)
+            return true
+        }
+        val b = ic.getTextBeforeCursor(2, 0)?.toString() ?: return false
+        if (b.length == 2 && b[1] == ',' && isBnConsonant(b[0])) {
+            ic.deleteSurroundingText(1, 0)
+            ic.commitText("\u09CD", 1)
+            return true
+        }
+        return false
     }
 
     private fun isVowelChar(c: Char) = c in '\u0985'..'\u0994' || c in '\u09BE'..'\u09CC' || c == '\u09D7'
@@ -1809,6 +1821,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             fixed = autoFix(w)
             orig = w
             ic.commitText((fixed ?: w) + " ", 1)
+            if (fixed == null) dict.learn(w)
         } else {
             val w = wordBefore()
             fixed = if (w.isNotEmpty()) autoFix(w) else null
@@ -1817,6 +1830,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 ic.deleteSurroundingText(w.length, 0)
                 ic.commitText("$fixed ", 1)
             } else {
+                learnPrev()
                 ic.commitText(" ", 1)
             }
         }
@@ -1854,6 +1868,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val ei = currentInputEditorInfo ?: return
         flushAvro()
         fixPending = false
+        learnPrev()
         val act = ei.imeOptions and EditorInfo.IME_MASK_ACTION
         if ((ei.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0 &&
             act != EditorInfo.IME_ACTION_NONE && act != EditorInfo.IME_ACTION_UNSPECIFIED
@@ -1910,18 +1925,19 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // ================================================================ suggestions
+    // the word being typed: in Avro the Bangla the letters make so far, otherwise the word before the cursor
+    private fun typedWord(): String = if (mode == Layouts.AVRO) (if (buf.isEmpty()) "" else Avro.convert(buf.toString())) else wordBefore()
+
     private fun refreshSugg() {
         var n: List<String> = emptyList()
         if (suggestOk && page == 0) {
-            val w = if (mode == Layouts.AVRO) (if (buf.isEmpty()) "" else Avro.convert(buf.toString())) else wordBefore()
+            val w = typedWord()
             if (w.isNotEmpty() && w.any { it.isLetter() }) {
                 n = dict.slots(w, mode != Layouts.EN, mode)
-                if (mode == Layouts.AVRO && n.size == 3) {
-                    // Avro: the English letters as typed are the first (left) choice, the Bangla guesses follow
-                    val lit = buf.toString()
-                    val mid = n[1]
-                    val other = if (n[0].isNotEmpty() && n[0] != mid) n[0] else n[2]
-                    n = listOf(lit, mid, if (other == lit) "" else other)
+                if (mode == Layouts.AVRO) {
+                    // Avro: the English letters as typed come first (left); then the Bangla guess (middle) and another one
+                    val bn = (if (n.size == 3) listOf(n[1], n[0], n[2]) else listOf(w)).filter { it.isNotEmpty() }.distinct()
+                    n = listOf(buf.toString(), bn.getOrElse(0) { "" }, bn.getOrElse(1) { "" })
                 }
             }
         }
@@ -1937,8 +1953,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             swipeBest = null
             ic.commitText("$s ", 1)
         } else if (mode == Layouts.AVRO) {
-            val lit = buf.toString()
-            typed = if (s == lit) "" else Avro.convert(lit)   // the English letters as typed are never "learned"
+            typed = typedWord()
             buf.setLength(0)
             ic.commitText("$s ", 1)
         } else {
@@ -1947,8 +1962,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             if (w.isNotEmpty()) ic.deleteSurroundingText(w.length, 0)
             ic.commitText("$s ", 1)
         }
-        // a mistake or short form that was fixed from the suggestion bar goes into the learned-words file
-        if (suggestOk && typed.isNotEmpty() && typed != s && dict.learnPair(typed, s, mode)) toast("Learned: $typed = $s")
+        // learned on the go: your own unknown word is kept; a mistake (or a short form of consonants) you fixed from the bar is remembered
+        if (typed.isNotEmpty()) { if (s == typed) dict.keep(s) else dict.learnFix(typed, s) }
+        dict.learn(s)
         fixPending = false
         noFixWord = ""
         tapState = 0

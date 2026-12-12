@@ -10,7 +10,7 @@ const val T_ABC = 6
 const val T_PAD = 8
 
 /**
- * hold: long-press action 1 undo, 2 copy, 3 paste, 4 open clipboard, 5 redo, 6 open emoji, 7 select all, 8 cut. icon: Icons.* or -1.
+ * hold: long-press action 1 undo, 2 copy, 3 paste, 4 cut, 5 redo, 6 open emoji, 7 select all. icon: Icons.* or -1.
  * shiftAlts = long-press popup while Shift is on. ext = the strip under the key also counts as this key.
  * cross = the popup is an arrow pad (up on top, left/down/right below).
  */
@@ -53,9 +53,9 @@ object Layouts {
     private val SYM = mapOf(
         'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±",
         'o' to "[ {", 'p' to "] }",
-        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "\\ |", 'h' to "< « ‹", 'j' to "> » ›",
-        'k' to "/ ÷", 'l' to "?",
-        'm' to "∆"   // × and ★ are behind the * key of the symbol plate, { and } behind [ and ]
+        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "∆",
+        'k' to "{", 'l' to "}",
+        'v' to "\\ |", 'b' to "/ ÷", 'm' to "?"
     )
 
     private val LAT = mapOf(
@@ -68,6 +68,7 @@ object Layouts {
         'n' to "ং \u0981 ঃ", 't' to "\u09CE", 'r' to "ঋ ৃ \u09DC \u09DD", 'y' to "\u09DF"
     )
 
+    // the first entry is never the key's own number (that is already what a tap gives)
     private val NUMALT = listOf(
         "¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "² ⅔ ⅖", "³ ¾ ⅗ ⅜", "⁴ ⅘", "⁵ ⅚ ⅝", "⁶", "⁷ ⅞", "⁸", "⁹"
     )
@@ -89,7 +90,7 @@ object Layouts {
         "ও" to "ো", "ৗ" to "ৌ"
     )
 
-    private val HOLD = intArrayOf(1, 8, 2, 3) // z x c v : undo cut copy paste (y = redo, hold 5; a = select all, hold 7)
+    private val HOLD = intArrayOf(1, 4, 2, 3) // z x c v : undo cut copy paste (y = redo, hold 5; a = select all, hold 7)
 
     private fun pairs(s: String) = s.split(',').map { it.split(' ') }
 
@@ -159,8 +160,7 @@ object Layouts {
                 }
             }
             val dot = when (mode) {
-                AVRO -> Key("।", 1f, T_CHAR, ". …")
-                BIJOY -> Key(".", 1f, T_CHAR, "। …")   // the Bangla full stop is one long-press away
+                AVRO, BIJOY -> Key("।", 1f, T_CHAR, ". …")
                 else -> Key(".", 1f, T_CHAR, "…")
             }
             rows.add(top)

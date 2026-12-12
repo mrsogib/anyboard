@@ -65,15 +65,6 @@ Problems found and fixed:
 4. Pin / unpin → file: every change goes `saveClips()` → `clips.dat` → (800 ms later) `Backup.sync()`, which writes pinned items only. Added: a pending write is flushed when the keyboard closes (`flushBackup`), `sync()` first retries a pending restore so it can't stay blocked, and `Store` reads/writes are synchronized and atomic (temp file + rename) so the backup thread cannot read a half-written list.
 Restored texts are always created with `pin = true`.
 
-### Third round: learned words, Avro, clipboard duplicates, bars, floating
-- **Learned-words file** (`Dict.kt`: `LearnedFile`, `learnPair`; `LearnedActivity`; Settings section 3): one separate file, `AnyBoard/anyboard_learned.txt` next to the pins file (own app folder without file access), format `typed = actual word` with `[English] [Bijoy] [Avro]` sections. A pair is added when a word is fixed from the suggestion bar and it is a real mistake / short form (not a completion, not an existing word, no digits, not in password fields). Applied on Space and shown in the bar; English words typed without vowels (bngl) are offered by their consonants (bangla). Editable in Settings or any file editor (reloaded when the keyboard opens); saved on every learn, by "Save now", and copied to a place the user chooses (`learned_uri`). The old automatic `word = word` learning is removed (it saved typos). Long-press a suggestion removes its learned pair.
-- **Avro** follows the Banglish key map (S=ষ, sh=শ, Y/z=য, G/J, oo/ee/ii, q, w=ঔ, C ঁ, t_/Tt ৎ, _i #i). In Avro the English letters as typed are the left suggestion. In-app key map updated.
-- **Clipboard duplicates**: `Store.dedupe` (same text ignoring \r\n and end spaces, same picture path) keeps one item with the pin; a pinned screenshot is no longer repeated in the latest-screenshots row; the old `ANYBOARD-BACKUP` file (base64 texts) can be restored.
-- **Bars** (toolbar, bottom row, floating grip) scale with the real keyboard size (`barHFor`). Floating width: 2/3 to 1x of the portrait keyboard.
-- **Toolbar** buttons: fixed width, free space shared evenly. Menu tiles sit closer. Vibration about 2x. Hold on a = select all, x = cut (was a second copy).
-- Not done on purpose: keyboard-side multi-step undo (apps keep their own undo stack; Ctrl+Z / Ctrl+Shift+Z already reach it).
-- Open: the exact symbol / letter-key arrangement for ? / \ < > { } ∆ (asked in chat).
-
 ## Known issues and risks
 - Not compiled or run in the environment where the latest changes were written; build and test on a device.
 - `Prefs.put()` ignores Float and Long values (only Boolean, Int, String are saved).

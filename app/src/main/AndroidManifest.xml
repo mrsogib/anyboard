@@ -17,7 +17,7 @@
     </queries>
 
     <application
-        android:allowBackup="false"
+        android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
         android:label="AnyBoard"
         android:theme="@android:style/Theme.DeviceDefault.Light.DarkActionBar">
@@ -35,10 +35,10 @@
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
-            android:name=".KeyMapActivity"
+            android:name=".DictEditActivity"
             android:exported="false" />
         <activity
-            android:name=".LearnedActivity"
+            android:name=".KeyMapActivity"
             android:exported="false" />
         <activity
             android:name=".PermActivity"
