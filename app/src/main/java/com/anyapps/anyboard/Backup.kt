@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.util.Base64
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -34,37 +35,8 @@ object Backup {
     /** the file the user chose in Settings (any folder), if any */
     private fun chosenUri(ctx: Context): Uri? = Prefs(ctx).s("backup_uri", "").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
 
-    /** the extra copy of the learned-words file the user chose in Settings (one file, any folder), if any */
-    private fun learnedUri(ctx: Context): Uri? = Prefs(ctx).s("learned_uri", "").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
-
-    fun hasLearnedCopy(ctx: Context): Boolean = learnedUri(ctx) != null
-
-    /**
-     * learned.txt normally lives in AnyBoard/dictionary (shared storage, so it survives an uninstall once file access is allowed).
-     * This writes one more copy into the place the user chose. Called after every change, on a background thread.
-     */
-    fun mirrorLearned(ctx: Context, f: File) {
-        val u = learnedUri(ctx) ?: return
-        try {
-            if (!f.exists()) return
-            val os = try { ctx.contentResolver.openOutputStream(u, "wt") } catch (e: Exception) { ctx.contentResolver.openOutputStream(u, "w") }
-            os?.use { out -> f.inputStream().use { it.copyTo(out) } }
-        } catch (e: Exception) {
-        }
-    }
-
-    /** Fresh install: if learned.txt is missing, the copy in the chosen place (when it is set up again) brings it back. */
-    fun restoreLearned(ctx: Context, f: File) {
-        if (f.exists()) return
-        val u = learnedUri(ctx) ?: return
-        try {
-            val t = ctx.contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: return
-            if (t.isNotBlank()) f.writeText(t)
-        } catch (e: Exception) {
-        }
-    }
-
     /** Writes the pins file to every place that is set up. Returns a short description of where it went. */
+    @Synchronized
     fun sync(ctx: Context): String? {
         if (!Prefs(ctx).b("restored", false)) restoreOnce(ctx)   // a pending restore is tried first, so the file never stays stuck waiting for it
         val clips = Store.read(ctx)
@@ -121,6 +93,7 @@ object Backup {
         if (lines.isNotEmpty() && lines.last().isEmpty()) lines.removeAt(lines.size - 1)   // the newline after the last line
         if (lines.isEmpty()) return "The file is empty"
         val head = lines[0].trimStart('\uFEFF').trimEnd('\r')
+        if (head.startsWith("ANYBOARD-BACKUP")) return readLegacy(ctx, lines)
         if (!head.startsWith("ANYBOARD-")) return "This is not an AnyBoard pins file"
         var ts = 0L
         var body: ArrayList<String>? = null
@@ -129,8 +102,9 @@ object Backup {
             val t = b.joinToString("\n")
             body = null
             if (t.isBlank()) return
-            val old = clips.firstOrNull { it.kind == 0 && (it.data == t || it.data.trim() == t.trim()) }
-            if (old == null) { clips.add(Clip(ts, true, 0, t)); texts++ } else old.pin = true   // the item that is already there takes the pin
+            val nt = Store.normText(t)
+            val old = clips.firstOrNull { it.kind == 0 && Store.normText(it.data) == nt }   // the original keeps its place and gets the pin
+            if (old == null) { clips.add(Clip(ts, true, 0, t)); texts++ } else old.pin = true
         }
         for (i in 1 until lines.size) {
             val line = lines[i]
@@ -139,19 +113,42 @@ object Backup {
                 val p = line.substring(MARK.length).trimEnd('\r').split(' ', limit = 3)
                 if (p[0] == "TEXT") { ts = p.getOrNull(1)?.toLongOrNull() ?: System.currentTimeMillis(); body = ArrayList() }
                 else if (p[0] == "IMAGE" && p.size == 3) {
-                    val old = clips.firstOrNull { it.kind == 1 && it.data == p[2] }
-                    if (old == null) {
+                    if (clips.none { it.kind == 1 && it.data == p[2] }) {
                         clips.add(Clip(p[1].toLongOrNull() ?: System.currentTimeMillis(), true, 1, p[2]))
                         imgs++
-                    } else old.pin = true
+                    }
                 }
             } else {
                 body?.add(if (line.startsWith(" ") && line.trimStart(' ').startsWith(">>>")) line.substring(1) else line)
             }
         }
         finishText()
+        Store.dedupe(clips)
         Store.write(ctx, clips)
         return "Restored $texts pinned texts and $imgs pinned picture links"
+    }
+
+    /**
+     * The first version of the backup file ("ANYBOARD-BACKUP 2"): a  W <word> <count>  line per learned word (ignored: it
+     * held typos) and a  T <base64 text>  line per saved text. The texts are decoded and come back pinned, as plain text.
+     */
+    private fun readLegacy(ctx: Context, lines: List<String>): String {
+        val clips = Store.read(ctx)
+        var texts = 0
+        var t0 = System.currentTimeMillis()
+        for (l in lines) {
+            if (!l.startsWith("T\t")) continue
+            var b = l.substring(2).trim()
+            if (b.length % 4 == 1) b = b.dropLast(1)   // a cut-off file: drop the broken last character
+            val t = try { String(Base64.decode(b, Base64.DEFAULT), Charsets.UTF_8) } catch (e: Exception) { continue }
+            if (t.isBlank()) continue
+            val nt = Store.normText(t)
+            val old = clips.firstOrNull { it.kind == 0 && Store.normText(it.data) == nt }
+            if (old == null) { clips.add(Clip(t0--, true, 0, t)); texts++ } else old.pin = true
+        }
+        Store.dedupe(clips)
+        Store.write(ctx, clips)
+        return "Restored $texts pinned texts from an old backup file"
     }
 
     /** After a fresh install: take the pins back from the saved file once, before anything can overwrite it. */

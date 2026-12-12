@@ -10,7 +10,7 @@ const val T_ABC = 6
 const val T_PAD = 8
 
 /**
- * hold: long-press action 1 undo, 2 copy, 3 paste, 4 cut, 5 redo, 6 open emoji, 7 select all. icon: Icons.* or -1.
+ * hold: long-press action 1 undo, 2 copy, 3 paste, 4 open clipboard, 5 redo, 6 open emoji, 7 select all, 8 cut. icon: Icons.* or -1.
  * shiftAlts = long-press popup while Shift is on. ext = the strip under the key also counts as this key.
  * cross = the popup is an arrow pad (up on top, left/down/right below).
  */
@@ -49,14 +49,12 @@ object Layouts {
     private const val SHSYM = "!@#\$%^&*()"
 
     // Symbols behind the letter keys, by position (they follow the symbol plate): q..p = its 3rd row, a..l = its 4th row.
-    // The first symbol is the key's own face on the symbol plate. x v b m carry the symbols that have no other place.
+    // The first symbol is the key's own face on the symbol plate.
     private val SYM = mapOf(
-        'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±",
-        'o' to "[ {", 'p' to "] }",
-        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "∆",
-        'k' to "{", 'l' to "}",
+        'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±", 'o' to "[", 'p' to "]",
+        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "∆", 'k' to "{", 'l' to "}",
         'v' to "\\ |", 'b' to "/ ÷", 'm' to "?"
-    )
+    )   // left to right: ∆ { } on j k l, \ / ? on v b m; × and ★ are behind the * key of the symbol plate
 
     private val LAT = mapOf(
         'a' to "à á â ä æ ã å ā", 'e' to "è é ê ë ē ė ę", 'i' to "î ï í ī į ì", 'o' to "ô ö ò ó œ ø ō õ",
@@ -68,7 +66,6 @@ object Layouts {
         'n' to "ং \u0981 ঃ", 't' to "\u09CE", 'r' to "ঋ ৃ \u09DC \u09DD", 'y' to "\u09DF"
     )
 
-    // the first entry is never the key's own number (that is already what a tap gives)
     private val NUMALT = listOf(
         "¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "² ⅔ ⅖", "³ ¾ ⅗ ⅜", "⁴ ⅘", "⁵ ⅚ ⅝", "⁶", "⁷ ⅞", "⁸", "⁹"
     )
@@ -90,7 +87,7 @@ object Layouts {
         "ও" to "ো", "ৗ" to "ৌ"
     )
 
-    private val HOLD = intArrayOf(1, 4, 2, 3) // z x c v : undo cut copy paste (y = redo, hold 5; a = select all, hold 7)
+    private val HOLD = intArrayOf(1, 8, 2, 3) // z x c v : undo cut copy paste (y = redo, hold 5; a = select all, hold 7)
 
     private fun pairs(s: String) = s.split(',').map { it.split(' ') }
 
@@ -112,10 +109,11 @@ object Layouts {
     /** a symbol-plate key */
     private fun sk(s: String, alts: String = "", cross: Boolean = false, w: Float = 1f) = Key(s, w, T_CHAR, alts, null, 0, -1, "", cross)
 
-    private fun bijoyKey(p: List<String>, hasant: Boolean, alts: String, hold: Int = 0): Key {
+    private fun bijoyKey(p: List<String>, hasant: Boolean, alts: String, hold: Int = 0, hint: Char? = null): Key {
         val a = if (hasant) HASANT[p[0]] ?: p[0] else p[0]
         val b = if (hasant) HASANT[p[1]] ?: p[1] else p[1]
-        val sh = BN_SHIFT_ALT[p[0]] ?: ""
+        // the shifted Bijoy plate carries the same symbols as the English keys at that position
+        val sh = ((BN_SHIFT_ALT[p[0]] ?: "") + " " + (if (hint != null) SYM[hint] ?: "" else "")).trim()
         return Key(a, 1f, T_CHAR, alts, b, hold, -1, sh)
     }
 
@@ -144,11 +142,11 @@ object Layouts {
             val low = ArrayList<Key>()
             if (mode == BIJOY) {
                 "qwertyuiop".let { q ->
-                    pairs(BJ1).forEachIndexed { i, p -> top.add(bijoyKey(p, hasant, bnAlt(p[0], numRow, i, q[i]), if (i == 5) 5 else 0)) }
+                    pairs(BJ1).forEachIndexed { i, p -> top.add(bijoyKey(p, hasant, bnAlt(p[0], numRow, i, q[i]), if (i == 5) 5 else 0, q[i])) }
                 }
-                "asdfghjkl".let { q -> pairs(BJ2).forEachIndexed { i, p -> mid.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), if (i == 0) 7 else 0)) } }
+                "asdfghjkl".let { q -> pairs(BJ2).forEachIndexed { i, p -> mid.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), if (i == 0) 7 else 0, q[i])) } }
                 "zxcvbnm".let { q ->
-                    pairs(BJ3).forEachIndexed { i, p -> low.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), if (i < 4) HOLD[i] else 0)) }
+                    pairs(BJ3).forEachIndexed { i, p -> low.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), if (i < 4) HOLD[i] else 0, q[i])) }
                 }
             } else {
                 "qwertyuiop".forEachIndexed { i, c ->
@@ -160,7 +158,8 @@ object Layouts {
                 }
             }
             val dot = when (mode) {
-                AVRO, BIJOY -> Key("।", 1f, T_CHAR, ". …")
+                AVRO -> Key("।", 1f, T_CHAR, ". …")
+                BIJOY -> Key("।", 1f, T_CHAR, ". …")   // the Bangla full stop is the main key, the dot is behind it
                 else -> Key(".", 1f, T_CHAR, "…")
             }
             rows.add(top)

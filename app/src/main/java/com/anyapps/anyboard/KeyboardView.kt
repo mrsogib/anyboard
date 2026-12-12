@@ -23,26 +23,19 @@ import android.widget.TextView
 import kotlin.math.abs
 
 object Haptics {
-    /** the tap is 1.75 times as strong as before (amplitude, capped by the hardware at 255) and 1.5 times as long */
-    private const val BOOST_AMP = 1.75f
-    private const val BOOST_MS = 1.5f
-
     /**
-     * strength 0..100 -> 27..95 ms and amplitude 157..255 (the hardware maximum is reached from about 40 %).
+     * strength 0..100 -> 27..95 ms and amplitude 120..255 (50 % = 60 ms, amplitude 232): about twice the feel of the first version.
      * Phones without amplitude control get a slightly longer pulse. false = no vibrator.
      */
     fun pulse(v: Vibrator?, strength: Int): Boolean {
         if (v == null || !v.hasVibrator()) return false
-        val ms = ((18L + strength * 45L / 100L) * BOOST_MS).toLong().coerceIn(10L, 95L)
-        val amp = ((90 + strength * 165 / 100) * BOOST_AMP).toInt().coerceIn(1, 255)
+        val ms = (18L + strength * 45L / 100L) * 3L / 2L
+        val amp = ((90 + strength * 165 / 100) * 135 / 100).coerceIn(1, 255)
         return try {
             if (Build.VERSION.SDK_INT >= 26) {
                 if (v.hasAmplitudeControl()) v.vibrate(VibrationEffect.createOneShot(ms, amp))
-                else v.vibrate(VibrationEffect.createOneShot(ms + 12L, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(ms + 12L)
-            }
+                else v.vibrate(VibrationEffect.createOneShot(ms + 20L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else v.vibrate(ms + 20L)
             true
         } catch (e: Exception) {
             false
@@ -80,7 +73,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
 
     // shift state, set by the service
     var upper = false   // letters are capital right now
-    var power = false   // Shift was tapped on purpose: z x c v y a get edit powers, number row shows symbols, space = clipboard
+    var power = false   // Shift was tapped on purpose: z x c v y get edit powers, number row shows symbols, space = clipboard
     var lock = false    // continuous caps
     var sym = false     // number row shows its symbols
 
@@ -179,7 +172,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         cancelAll()
     }
 
-    // z x c v y a: edit powers only while Shift was tapped on purpose
+    // z x c v y: edit powers only while Shift was tapped on purpose
     private fun effHold(k: Key): Int = if (k.type == T_CHAR && power) k.hold else 0
 
     private fun effAlts(k: Key): List<String> {
@@ -268,7 +261,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             if (eh != 0) {
                 tp.textSize = 9f * d
                 tp.color = faded(pal.text)
-                c.drawText(when (eh) { 1 -> "undo"; 2 -> "copy"; 3 -> "paste"; 4 -> "cut"; 7 -> "all"; else -> "redo" }, kr.centerX(), kr.top + 11f * d, tp)
+                c.drawText(when (eh) { 1 -> "undo"; 2 -> "copy"; 3 -> "paste"; else -> "redo" }, kr.centerX(), kr.top + 11f * d, tp)
             } else {
                 val h = effAlts(k).firstOrNull()
                 if (h != null && h != k.shown(upper, sym)) {

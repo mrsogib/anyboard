@@ -177,30 +177,30 @@ class SettingsActivity : Activity() {
         sw("Bijoy", "show_bijoy", true)
         note("English is always there.")
 
-        section("3 · Learned words and dictionary files")
-        note("learned.txt keeps what AnyBoard learns from you, on the go, one entry per line:  typed = actual word.  A mistake you fix by tapping a suggestion (teh = the), a short form made of consonants (mny = money) and new words you keep are added there. Edit the right side to change a word, delete a line to forget it.")
+        section("3 · Dictionary files")
+        note("One file each for English, Bijoy and Avro. Each line is  typed = corrected.  These hold your own corrections; words you type are no longer added to them by themselves.")
         s6 = TextView(this)
         s6.textSize = 12f
         card?.addView(s6)
-        btn("Edit learned words") { startActivity(Intent(this, DictEditActivity::class.java).putExtra("which", UserFiles.LEARNED)) }
-        btn("Edit English / Bijoy / Avro corrections") {
-            val names = arrayOf("English", "Bijoy", "Avro")
-            android.app.AlertDialog.Builder(this).setItems(names) { _, i -> startActivity(Intent(this, DictEditActivity::class.java).putExtra("which", i)) }.show()
-        }
-        btn("Reload the files after editing them elsewhere") { Dict.get(this).reloadUser(); toast("Reloaded"); updateStatus() }
+        btn("Reload the dictionary files after editing") { Dict.get(this).reloadUser(); toast("Reloaded") }
+        btn("Forget learned words (keeps your corrections)") { Dict.get(this).clearLearned(); toast("Done") }
+
+        sub("Learned words")
+        note("One separate file:  typed = actual word  (a mistake or a short form like  bngl = bangla). It grows when you fix a word from the suggestion bar, and you can edit it here or with any file editor.")
         s7 = TextView(this)
         s7.textSize = 12f
         card?.addView(s7)
-        btn("Also save learned words in a place I choose") {
+        btn("Edit learned words") { startActivity(Intent(this, LearnedActivity::class.java)) }
+        btn("Save learned words now") { Dict.get(this).saveLearned(); toast("Saved"); updateStatus() }
+        btn("Also save them in a place I choose") {
             startActivityForResult(
                 Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "anyboard_learned.txt"), 13
+                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, LearnedFile.NAME), 13
             )
         }
         btn("Add learned words from a file") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 14)
         }
-        btn("Forget words learned by use (keeps your corrections)") { Dict.get(this).clearLearned(); toast("Done"); updateStatus() }
 
         section("4 · Feedback")
         sw("Vibration", "vibrate", true)
@@ -221,7 +221,7 @@ class SettingsActivity : Activity() {
         slider("Keyboard height", "height", 70, 130, 100, { "$it %  (a key row ≈ ${dp(50) * it / 100} px)" })
         slider("Bar height", "bar", 20, 48, 32, { "$it dp  (≈ ${dp(it)} px)" })
         note("One height for the toolbar, the row under the keys (its upper half still works as Space, Enter and ?123) and the grip row of the floating keyboard.")
-        note("The floating keyboard always keeps the proportions of the regular one: drag a corner to make it bigger or smaller (never bigger than the regular keyboard, never smaller than 2/3 of it). Its toolbar and grip row shrink with it.")
+        note("The floating keyboard always keeps the proportions of the regular one: drag a corner to make it bigger or smaller.")
 
         section("7 · Toolbar and menu", "Drag ≡ to reorder the toolbar (up = further left). The switch shows or hides the item there.")
         val orderBox = LinearLayout(this)
@@ -312,6 +312,10 @@ class SettingsActivity : Activity() {
         btn("Restore pins from a file") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 12)
         }
+        note("AnyBoard keeps what you copy (a website, any app) even while the keyboard is hidden, as long as it is your active keyboard and Android keeps it running. If copies are missed, let it run in the background:")
+        btn("Battery: let AnyBoard run in the background") {
+            try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (e: Exception) { toast("Open the battery settings of your phone") }
+        }
         btn("Clear clipboard history (keeps pinned items)") {
             Store.write(this, Store.read(this).filter { it.pin })
             toast("Done")
@@ -344,16 +348,19 @@ class SettingsActivity : Activity() {
                 prefs.put("backup_uri", u.toString())
                 Backup.restoreOnce(this)   // if the chosen file already holds pins, take them back before anything is written into it
                 backupNow()
+            } else if (requestCode == 12) {
+                toast(contentResolver.openInputStream(u)?.use { Backup.read(this, it) } ?: "Could not read the file")
             } else if (requestCode == 13) {
                 contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 prefs.put("learned_uri", u.toString())
-                Thread { Backup.mirrorLearned(applicationContext, UserFiles.file(this, UserFiles.LEARNED)) }.start()
-                toast("Learned words will also be saved there")
+                val d = Dict.get(this)
+                val had = contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: ""
+                if (had.isNotBlank()) d.importLearned(had)   // words already in the chosen file are kept
+                d.saveLearned()
+                toast("Learned words are also saved in the place you chose")
             } else if (requestCode == 14) {
-                val t = contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
-                toast(if (t == null) "Could not read the file" else "Added " + Dict.get(this).importLearned(t) + " entries")
-            } else if (requestCode == 12) {
-                toast(contentResolver.openInputStream(u)?.use { Backup.read(this, it) } ?: "Could not read the file")
+                val text = contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: ""
+                toast("Added " + Dict.get(this).importLearned(text) + " learned words")
             }
         } catch (e: Exception) {
             toast("That didn't work: " + (e.message ?: ""))
@@ -369,10 +376,10 @@ class SettingsActivity : Activity() {
             chosen -> "✓ File saved in the place you chose. (Allow file access to also keep a copy in AnyBoard/)"
             else -> "Not safe from uninstall yet: allow file access, or choose a place."
         }
-        s6.text = "Folder: " + Dict.get(this).folderPath() + "\nLearned entries: " + Dict.get(this).learnedCount()
-        s7.text = if (Backup.hasLearnedCopy(this)) "✓ An extra copy of learned.txt is saved in the place you chose."
-        else if (Backup.canAuto(this)) "✓ learned.txt is in AnyBoard/dictionary, so it stays after an uninstall."
-        else "Not safe from uninstall yet: allow file access or choose a place."
+        s6.text = "Folder: " + Dict.get(this).folderPath()
+        val lc = prefs.s("learned_uri", "").isNotEmpty()
+        s7.text = "File: " + Dict.get(this).learnedPath() + (if (lc) "\n✓ also saved in the place you chose" else "") +
+            (if (!Backup.canAuto(this) && !lc) "\nNot safe from uninstall: allow file access (section 9) or choose a place." else "")
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
