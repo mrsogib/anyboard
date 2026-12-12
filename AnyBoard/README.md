@@ -1,0 +1,118 @@
+# AnyBoard
+
+A custom Android keyboard (IME) written in Kotlin, no third-party dependencies. Made for people who type English and Bangla every day: a Gboard-style toolbar and menu, full control over layouts, dictionary and editing tools.
+
+- Package `com.anyapps.anyboard`, minSdk 23, targetSdk 34, version 0.3
+- All icons are drawn with Canvas (`Icons.kt`), there are no image assets.
+- Debug APK: GitHub Actions (`.github/workflows/build.yml`, `gradle assembleDebug`, artifact `AnyBoard-debug`) on every push or by hand.
+
+---
+
+## ⛔ PROTECTED REQUIREMENTS - READ FIRST (for every human and every AI assistant)
+
+These are the owner's deliberate, hand-made choices. Some of them were lost once by a "clean-up" and had to be recovered.
+
+**HARD RULE: do not remove, merge, move, rename, "simplify", "tidy up" or "fix" anything on this list without asking the owner first and getting a clear yes.** This holds even if it looks redundant, odd, unused or like a bug. If a refactor would touch one of them, stop and ask.
+
+Every item is marked in the code with the comment tag `OWNER REQUIREMENT [Rn]`. Find them all with:
+
+```
+grep -rn "OWNER REQUIREMENT" app/src/main/java
+```
+
+Also protected: anything whose comment says "on purpose" or "not a bug" (for example the hold actions x = cut and a = select all in `Layouts.HOLD`).
+
+| # | Requirement | Where |
+|---|---|---|
+| R1 | **Symbols.** The symbol plate (3rd row `~ : ; √ _ - = + [ ]`, 4th row `" ' ° © \ < > / ?` + backspace, extras such as `× ★`, `№`, `∞ ‰`, `↑ ← ↓ →`, `$` / `৳` behind their keys) and the symbols behind the letter keys (`Layouts.SYM`: q..p and a..l follow the plate by position; `∆ { }` on j k l; `\ / ?` on v b m) keep exactly these positions. A symbol is not added behind a second letter key. | `Layouts.kt` |
+| R2 | **Digit keys 1-9 (English)** keep their long-press fractions and superscripts (`NUMALT`). | `Layouts.kt` |
+| R3 | **Bijoy follows the basic hardware Bijoy keyboard layout.** The shifted Bijoy plate carries the same long-press symbols as the English key at that position. | `Layouts.kt` (`BJ1..BJ3`, `bijoyKey`) |
+| R4 | **Key map (tricky letters list), Avro / Bijoy tabs:** the active tab is clearly visible (solid blue, white bold text). The inactive tab keeps the plain default button look. | `KeyMapActivity.kt` |
+| R5 | **Select plate:** no double tap on any button. Tap = one step, hold = long jump. | `AnyBoardService.arrowTile` |
+| R6 | **Pin badge:** every pinned text and every pinned picture shows the pin icon in its top-right corner (an overlay, so a long text cannot push it out). | `AnyBoardService.card`, `thumbCell` |
+| R7 | **Unpin a pinned text:** it returns to the clipboard list as if just copied (new time, top of the list, kept for the normal 6 hours). Unpinning a picture just removes the link. | `AnyBoardService.unpinClip` |
+| R8 | **"More suggestions" plate (down arrow on the suggestion bar):** every tile row is as high as a keyboard key row, never stretched to fill the plate; a long list scrolls. | `AnyBoardService.moreView`, `keyRowH` |
+| R9 | **Main menu plate:** tiles are 25 % bigger than before (`MENU_SCALE` = 0.55 x 1.25 = 0.6875). | `AnyBoardService.MENU_SCALE` |
+| R10 | **Language popup** (long-press Space): a divider line between its options. | `AnyBoardService.onSpaceHold` |
+
+Earlier requests that must also stay (details in the sections below): toolbar 1.1 x the bottom row, `°` `√` `_` on the symbol plate (also Bijoy), wide cross key on the plate, floating mode with the regular key proportions, the Select plate layout (right column Backspace / Cut / Copy / Paste / Select all, joystick at 4/5 size), static top-left 4-square icon, learned-words file, pins file, large built-in dictionary with Banglish help.
+
+---
+
+## Use case
+
+| Mode | What it is |
+|---|---|
+| English | QWERTY with number row, long-press alternates, optional swipe typing |
+| Bijoy | Bangla Bijoy layout (hasant key, vowel keys switch to full vowels after hasant) |
+| Avro | Phonetic typing: Latin letters become Bangla (`Avro.kt`, rule based) |
+
+Long-press Space for the language menu (English, Avro, Bijoy as enabled in Settings, plus an Auto-correct switch). The toolbar gives one-tap access to Select (cursor joystick), Float, Clipboard, Voice and more; everything else is in the menu plate (the 4-square button at the top left).
+
+## Source map (`app/src/main/java/com/anyapps/anyboard`)
+
+| File | Role |
+|---|---|
+| `AnyBoardService.kt` | The IME service: panel (toolbar + body), plates (menu, select, clipboard, suggestions list, emoji, resize), shift logic, suggestions, floating and one-hand modes |
+| `KeyboardView.kt` | Draws keys, touch handling, long-press popups, key preview, haptics; `GateLayout`, `CornerView` (floating grips) |
+| `Layouts.kt` | Rows and keys for English / Bijoy / Avro and the symbol plate (R1-R3). `ext = true` = the strip under the key also counts as that key |
+| `Icons.kt` | Canvas icons, `IconView`, `FracBg` |
+| `Dict.kt` | Built-in word lists plus ONE user file `anyboard_learned.txt` (`[English]` / `[Bangla]` sections; `typed = right`, a bare word = a correct word). Indexed lookups, auto-correct, learning |
+| `Avro.kt`, `KeyMap.kt`, `KeyMapActivity.kt` | Phonetic engine and the key map screen (R4) |
+| `Prefs.kt`, `SettingsActivity.kt`, `LearnedActivity.kt` | Settings and the learned-words editor |
+| `Store.kt`, `Backup.kt`, `PinProvider.kt` | Clipboard history, pinned items, backup file `AnyBoard/anyboard_pins.txt`, image sharing |
+| `VoiceActivity.kt`, `PermActivity.kt` | Voice fallback, photo-permission prompt |
+| `assets/` | `en_words.txt`, `bn_words.txt`, `en_autocorrect.txt`, `bn_autocorrect.txt` (seed of the learned-words file) |
+
+## Keys and hold actions
+
+- Letter long-press shows symbols (R1) then accents (English) or Bangla extras (Avro / Bijoy). Digits show fractions / powers (R2).
+- Shift tapped on purpose ("power"): z x c v y a get undo / cut / copy / paste / redo / select all on hold (each key shows its word; **x = cut and a = select all on purpose**), the number row shows its symbols, Space reads "Clipboard". Long-press Enter opens emoji.
+- The clipboard opens from the toolbar icon or Shift + long-press Space (there is no hold action 4).
+
+## Layout and sizing rules
+
+- **Bar height.** `barH()` (Settings, 20-48 dp, default 32) is the empty row under the keys (regular) and the grip row (floating). The toolbar is `toolH()` = 1.1 x `barH()` (`TOOLBAR_RATIO`). The upper half of the bottom row still acts as Space / Enter / ?123 (`KeyboardView.keyAt`).
+- **Body height** = key rows (50 dp x Keyboard height %, x0.8 in landscape) + `barH()`. `keyRowH()` returns one key row's height (used by R8). Plates fill the body; the toolbar is outside it.
+- **Floating mode** keeps the regular portrait proportions and only scales with width (`floatRatio()`).
+- **Menu plate** (R9): up to 3 items in one row, 4-8 in two, more in three; tile = 4:3, `MENU_SCALE` of the biggest size that fits.
+- **Toolbar buttons** have no background unless their plate / mode is on or they are pressed. Each is `TB_W` = 44 dp wide.
+
+## Clipboard rules
+
+- Text copies stay 6 hours (`sixHours()`), max 40 unpinned; pinned items stay until unpinned or deleted. Same text (ignoring `\r\n` and end spaces) is listed once and keeps its pin.
+- Unpinning a text re-adds it as a fresh copy (R7). Pictures are pinned by file path; unpinning removes only the link.
+- Text cards sit in two columns (each under the shorter one); a card is as wide as its text. Image tray: pinned pictures first (newest first), then up to 10 screenshots from the last 24 h (looked up in the background; only visible thumbnails are decoded).
+- Clipboard capture runs from the service listener while AnyBoard is the active keyboard. Sensitive clips (API 33+) are skipped.
+
+## Dictionary and typing
+
+- English list about 8,750 common words and forms (rank = line number), Bangla about 3,600. One user file `anyboard_learned.txt` (re-read whenever the keyboard appears, it replaces what is in memory, so a deleted line is forgotten).
+- Learning: a fix from the suggestion bar, a tap on the typed (left) suggestion, Backspace right after an auto-correction, or the same unknown word typed 3 times (6 if it looks like a typo). Auto-correct never touches a mid-sentence Capitalised word or an ALL-CAPS word.
+- `word ,` becomes `word, `; a double space after a word becomes `. ` (not in password / e-mail / web-address fields). Backspace undoes an auto-correction.
+- Suggestion bar: the down arrow opens up to 10 more matches (`viewMode 8`, `moreView()`, R8).
+
+## Pinned items file (`Backup.kt`)
+
+A header line, then one block per pinned item. Text: `>>> TEXT <time>` until the next line starting with `>>> `; picture: one line `>>> IMAGE <time> <path>`. A text line that itself starts with `>>>` is saved with one extra leading space and un-escaped when read. Every pin change goes `saveClips()` -> `clips.dat` -> (800 ms later) `Backup.sync()`; reads / writes are synchronized and atomic; a pending write is flushed when the keyboard closes. Restored texts are created pinned.
+
+## History
+
+- **Earlier sessions:** toolbar height, `°` `√` `_` on the plate, wide cross key, floating proportions, landscape bottom row, Select joystick fixes, larger dictionary, learned-words file, Avro key map, bars that scale with the keyboard, menu / toolbar polish, pins file fixes.
+- **12 Dec 2026 (recovery):** three versions existed. The newest (functionality: suggestion list, toolbar, clipboard layout, dictionary, auto-correct switch, logging) had its symbol plate, behind-letter symbols and digit popups rearranged or removed. The symbol data of the "good" version was restored into it (R1-R3), the double tap on the Select plate was removed (R5), and R4, R6-R10 were added. Nothing else was changed on purpose.
+
+## Known issues and risks
+
+- **Not compiled or run** in the environment where the latest changes were written (no Kotlin compiler): build with GitHub Actions and report any error.
+- `Prefs.put()` ignores Float and Long values (only Boolean, Int, String are saved).
+- Hold-to-repeat Backspace (`rep()`) could keep repeating if the Select plate is replaced while a finger is down. Unlikely.
+- Home / End read at most 5,000 characters around the caret (a single line longer than that stops there).
+
+## Build
+
+```
+gradle assembleDebug        # JDK 17, Gradle 8.7
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+Or push to GitHub and download the `AnyBoard-debug` artifact. Enable the keyboard under Languages & input -> On-screen keyboard, then open the AnyBoard app for Settings.
