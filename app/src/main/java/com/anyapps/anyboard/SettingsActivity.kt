@@ -32,6 +32,7 @@ class SettingsActivity : Activity() {
     private lateinit var s4: TextView
     private lateinit var s5: TextView
     private lateinit var s6: TextView
+    private lateinit var s7: TextView
     private lateinit var root: LinearLayout
     private var card: LinearLayout? = null
     private val d get() = resources.displayMetrics.density
@@ -177,12 +178,29 @@ class SettingsActivity : Activity() {
         note("English is always there.")
 
         section("3 · Dictionary files")
-        note("One file each for English, Bijoy and Avro. Each line is  typed = corrected.  Words you type are added as  word = word  in A–Z order. Change the right side to fix a word.")
+        note("One file each for English, Bijoy and Avro. Each line is  typed = corrected.  These hold your own corrections; words you type are no longer added to them by themselves.")
         s6 = TextView(this)
         s6.textSize = 12f
         card?.addView(s6)
         btn("Reload the dictionary files after editing") { Dict.get(this).reloadUser(); toast("Reloaded") }
         btn("Forget learned words (keeps your corrections)") { Dict.get(this).clearLearned(); toast("Done") }
+
+        sub("Learned words")
+        note("One separate file:  typed = actual word  (a mistake or a short form like  bngl = bangla). It grows when you fix a word from the suggestion bar, and you can edit it here or with any file editor.")
+        s7 = TextView(this)
+        s7.textSize = 12f
+        card?.addView(s7)
+        btn("Edit learned words") { startActivity(Intent(this, LearnedActivity::class.java)) }
+        btn("Save learned words now") { Dict.get(this).saveLearned(); toast("Saved"); updateStatus() }
+        btn("Also save them in a place I choose") {
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, LearnedFile.NAME), 13
+            )
+        }
+        btn("Add learned words from a file") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 14)
+        }
 
         section("4 · Feedback")
         sw("Vibration", "vibrate", true)
@@ -328,6 +346,17 @@ class SettingsActivity : Activity() {
                 backupNow()
             } else if (requestCode == 12) {
                 toast(contentResolver.openInputStream(u)?.use { Backup.read(this, it) } ?: "Could not read the file")
+            } else if (requestCode == 13) {
+                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                prefs.put("learned_uri", u.toString())
+                val d = Dict.get(this)
+                val had = contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: ""
+                if (had.isNotBlank()) d.importLearned(had)   // words already in the chosen file are kept
+                d.saveLearned()
+                toast("Learned words are also saved in the place you chose")
+            } else if (requestCode == 14) {
+                val text = contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: ""
+                toast("Added " + Dict.get(this).importLearned(text) + " learned words")
             }
         } catch (e: Exception) {
             toast("That didn't work: " + (e.message ?: ""))
@@ -344,6 +373,9 @@ class SettingsActivity : Activity() {
             else -> "Not safe from uninstall yet: allow file access, or choose a place."
         }
         s6.text = "Folder: " + Dict.get(this).folderPath()
+        val lc = prefs.s("learned_uri", "").isNotEmpty()
+        s7.text = "File: " + Dict.get(this).learnedPath() + (if (lc) "\n✓ also saved in the place you chose" else "") +
+            (if (!Backup.canAuto(this) && !lc) "\nNot safe from uninstall: allow file access (section 9) or choose a place." else "")
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

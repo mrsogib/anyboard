@@ -3,6 +3,7 @@ package com.anyapps.anyboard
 import android.content.Context
 import android.os.Environment
 import java.io.File
+import android.net.Uri
 import java.util.TreeMap
 import kotlin.math.abs
 
@@ -74,6 +75,155 @@ class Dict(private val ctx: Context) {
 
     fun isReady() = ready
 
+    // ================= learned words: ONE separate file, "typed = actual word"
+    // A mistake or a short form on the left (bngl), the real word on the right (bangla). Added when you fix a word from the
+    // suggestion bar, or by editing the file / the editor in Settings. Applied on Space and shown in the suggestion bar.
+    private val learnedMap = Array(3) { TreeMap<String, String>() }   // index = keyboard mode
+    private val learnedLock = Any()
+    private var learnedAt = 0L
+
+    private fun parseLearned(text: String): Array<TreeMap<String, String>> {
+        val out = Array(3) { TreeMap<String, String>() }
+        var m = 0
+        for (raw in text.split("\n")) {
+            val t = raw.trim().trimStart('\uFEFF')
+            if (t.isEmpty() || t.startsWith("#")) continue
+            if (t.startsWith("[") && t.endsWith("]")) {
+                m = when (t.substring(1, t.length - 1).trim().lowercase()) { "bijoy" -> Layouts.BIJOY; "avro" -> Layouts.AVRO; else -> Layouts.EN }
+                continue
+            }
+            val i = t.indexOf('=')
+            if (i <= 0) continue
+            val l = t.substring(0, i).trim()
+            val r = t.substring(i + 1).trim()
+            if (l.isEmpty() || r.isEmpty() || l == r) continue
+            out[m][userKey(l)] = r
+        }
+        return out
+    }
+
+    private fun formatLearned(): String {
+        val sb = StringBuilder()
+        sb.append("# AnyBoard learned words. One per line:   typed = actual word\n")
+        sb.append("# A mistake or a short form on the left, the real word on the right, for example:   bngl = bangla\n")
+        sb.append("# [English] [Bijoy] [Avro] choose the keyboard. Lines with # are ignored. You can edit this file anywhere.\n")
+        synchronized(learnedLock) {
+            for (m in 0..2) {
+                sb.append("\n[").append(Layouts.name(m)).append("]\n")
+                learnedMap[m].forEach { (k, v) -> sb.append(k).append(" = ").append(v).append("\n") }
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Read the file again (the user may have edited it with a file editor). */
+    fun loadLearned() {
+        try {
+            LearnedFile.restoreIfMissing(ctx)
+            val f = LearnedFile.file(ctx)
+            if (!f.exists()) { learnedAt = 0L; return }
+            val fresh = parseLearned(f.readText())
+            synchronized(learnedLock) { for (m in 0..2) { learnedMap[m].clear(); learnedMap[m].putAll(fresh[m]) } }
+            learnedAt = f.lastModified()
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun reloadLearnedIfChanged() {
+        try {
+            val f = LearnedFile.file(ctx)
+            if (f.exists() && f.lastModified() != learnedAt) loadLearned()
+        } catch (e: Exception) {
+        }
+    }
+
+    /** Write the working file, and the copy in the place the user chose. */
+    fun saveLearned() {
+        synchronized(learnedLock) {
+            reloadLearnedIfChanged()   // the user edited the file meanwhile: take their edits first
+            val text = formatLearned()
+            try {
+                val f = LearnedFile.file(ctx)
+                f.parentFile?.mkdirs()
+                f.writeText(text)
+                learnedAt = f.lastModified()
+            } catch (e: Exception) {
+            }
+            LearnedFile.copyOut(ctx, text)
+        }
+    }
+
+    /** The editor in Settings: the text is saved exactly as written (comments stay). */
+    fun saveLearnedText(text: String) {
+        synchronized(learnedLock) {
+            try {
+                val f = LearnedFile.file(ctx)
+                f.parentFile?.mkdirs()
+                f.writeText(text)
+                learnedAt = f.lastModified()
+            } catch (e: Exception) {
+            }
+            val fresh = parseLearned(text)
+            for (m in 0..2) { learnedMap[m].clear(); learnedMap[m].putAll(fresh[m]) }
+            LearnedFile.copyOut(ctx, text)
+        }
+    }
+
+    fun learnedFileText(): String {
+        try {
+            val f = LearnedFile.file(ctx)
+            if (f.exists()) return f.readText()
+        } catch (e: Exception) {
+        }
+        return formatLearned()
+    }
+
+    fun learnedPath(): String = try { LearnedFile.file(ctx).absolutePath } catch (e: Exception) { "" }
+
+    /** Add the entries of another learned-words file that are not here yet (nothing is overwritten). Returns how many. */
+    fun importLearned(text: String): Int {
+        var n = 0
+        val fresh = parseLearned(text)
+        synchronized(learnedLock) {
+            for (m in 0..2) fresh[m].forEach { (k, v) -> if (!learnedMap[m].containsKey(k)) { learnedMap[m][k] = v; n++ } }
+        }
+        if (n > 0) saveLearned()
+        return n
+    }
+
+    /** Long-press in the suggestion bar: drop the learned entry that has this word on either side. */
+    fun forgetLearned(s: String, mode: Int): Boolean {
+        var any = false
+        synchronized(learnedLock) {
+            val m = learnedMap[mode.coerceIn(0, 2)]
+            if (m.remove(userKey(s)) != null) any = true
+            if (m.values.removeAll { it == s }) any = true
+        }
+        if (any) saveLearned()
+        return any
+    }
+
+    /**
+     * Called when a word was fixed from the suggestion bar. Only real mistakes / short forms are kept:
+     * not a plain completion (hel -> hello), not a word that is already a real word, no digits.
+     */
+    fun learnPair(typed: String, actual: String, mode: Int): Boolean {
+        if (!ready) return false
+        val t = typed.trim()
+        val a = actual.trim().let { if (isBn(it)) it else it.lowercase() }   // stored in lower case; the typed case is applied when it is used
+        if (t.length < 2 || a.length < 2 || t.any { it.isDigit() } || a.any { it.isDigit() }) return false
+        if (a.lowercase().startsWith(t.lowercase())) return false
+        val k = userKey(t)
+        if (k == userKey(a) || isKnown(t) || !isKnown(a)) return false
+        val m = mode.coerceIn(0, 2)
+        synchronized(learnedLock) {
+            if (learnedMap[m][k] == a) return false
+            learnedMap[m][k] = a
+        }
+        saveLearned()
+        return true
+    }
+
     private fun loadAll() {
         try {
             load("en_words.txt", en)
@@ -88,6 +238,7 @@ class Dict(private val ctx: Context) {
             }
             bn.forEach { bnSet.add(it); bnSkel.add(skel(it)) }
             for (m in 0..2) loadUser(m, seed = true)
+            loadLearned()
             try {
                 // older versions kept counted words here: promote the ones typed often enough into the dictionary files
                 if (file.exists()) {
@@ -160,6 +311,7 @@ class Dict(private val ctx: Context) {
     /** Re-read the three files (after the user edited them). */
     fun reloadUser() {
         if (!ready) return
+        reloadLearnedIfChanged()
         for (m in 0..2) {
             val f = UserFiles.file(ctx, m)
             if (!f.exists() || f.lastModified() > loadedAt[m]) loadUser(m, seed = true)
@@ -185,6 +337,7 @@ class Dict(private val ctx: Context) {
     fun mapped(word: String, mode: Int): String? {
         if (!ready || word.isEmpty()) return null
         val k = userKey(word)
+        synchronized(learnedLock) { learnedMap[mode.coerceIn(0, 2)][k] }?.let { return if (isBn(word)) it else cased(it, word) }
         val v = synchronized(user) { user[mode.coerceIn(0, 2)][k] } ?: return null
         return if (v == k) null else if (isBn(word)) v else cased(v, word)
     }
@@ -212,6 +365,16 @@ class Dict(private val ctx: Context) {
             }
         } catch (e: Exception) {
         }
+    }
+
+    private fun sameConsonants(w: String, cons: String): Boolean {
+        var j = 0
+        for (c in w) {
+            if (c in "aeiou") continue
+            if (j >= cons.length || c != cons[j]) return false
+            j++
+        }
+        return j == cons.length
     }
 
     private fun isBn(w: String) = w.isNotEmpty() && w[0].code in 0x0980..0x09FF
@@ -301,7 +464,13 @@ class Dict(private val ctx: Context) {
         } else {
             val lw = word.lowercase()
             userRights(false).filter { it.startsWith(lw) }.sorted().forEach { add(cased(it, word)) }
-            if (lw.length == 1) {
+            if (lw.length >= 2 && out.isEmpty() && lw.all { it.isLetter() && it !in "aeiou" }) {
+                // typed without vowels (bngl): offer the words whose consonants are exactly these (bangla)
+                for (w in en) {
+                    if (out.size >= max) break
+                    if (w.length > lw.length && w[0] == lw[0] && sameConsonants(w, lw)) add(cased(w, word))
+                }
+            } else if (lw.length == 1) {
                 topByFirst[lw[0]]?.forEach { add(cased(it, word)) }
             } else {
                 val b = byPrefix[lw.substring(0, 2)]
@@ -442,4 +611,53 @@ class Dict(private val ctx: Context) {
     fun folderPath(): String = UserFiles.dir(ctx).absolutePath
 
     fun save() {}
+}
+
+/**
+ * Where the learned-words file lives. Working copy: AnyBoard/anyboard_learned.txt (next to the pins file, survives uninstall)
+ * when file access is allowed, else the app's own folder. Extra copy: the place the user chose in Settings.
+ */
+object LearnedFile {
+    const val NAME = "anyboard_learned.txt"
+
+    private fun shared(): File = File(android.os.Environment.getExternalStorageDirectory(), "AnyBoard/$NAME")
+    private fun own(ctx: Context): File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, NAME)
+
+    fun file(ctx: Context): File {
+        if (Backup.canAuto(ctx)) {
+            val f = shared()
+            f.parentFile?.mkdirs()
+            val o = own(ctx)
+            // file access was allowed after words were learned in the app's own folder: move them over once
+            if (!f.exists() && o.exists()) try { o.copyTo(f) } catch (e: Exception) { }
+            return f
+        }
+        return own(ctx)
+    }
+
+    private fun chosen(ctx: Context): Uri? = Prefs(ctx).s("learned_uri", "").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
+
+    /** after a fresh install: no working file yet, but a copy in the chosen place -> take it back */
+    fun restoreIfMissing(ctx: Context) {
+        try {
+            val f = file(ctx)
+            if (f.exists()) return
+            val u = chosen(ctx) ?: return
+            val text = ctx.contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: return
+            if (text.isNotBlank()) { f.parentFile?.mkdirs(); f.writeText(text) }
+        } catch (e: Exception) {
+        }
+    }
+
+    /** the copy in the chosen place (background, so typing never waits for it) */
+    fun copyOut(ctx: Context, text: String) {
+        val u = chosen(ctx) ?: return
+        Thread {
+            try {
+                val os = try { ctx.contentResolver.openOutputStream(u, "wt") } catch (e: Exception) { ctx.contentResolver.openOutputStream(u, "w") }
+                os?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            } catch (e: Exception) {
+            }
+        }.start()
+    }
 }

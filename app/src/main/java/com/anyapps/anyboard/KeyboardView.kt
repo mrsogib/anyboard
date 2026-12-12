@@ -24,18 +24,18 @@ import kotlin.math.abs
 
 object Haptics {
     /**
-     * strength 0..100 -> 18..63 ms and amplitude 90..255, close to the key tap of Gboard (50 % = 40 ms, amplitude 172).
+     * strength 0..100 -> 27..95 ms and amplitude 120..255 (50 % = 60 ms, amplitude 232): about twice the feel of the first version.
      * Phones without amplitude control get a slightly longer pulse. false = no vibrator.
      */
     fun pulse(v: Vibrator?, strength: Int): Boolean {
         if (v == null || !v.hasVibrator()) return false
-        val ms = 18L + strength * 45L / 100L
-        val amp = (90 + strength * 165 / 100).coerceIn(1, 255)
+        val ms = (18L + strength * 45L / 100L) * 3L / 2L
+        val amp = ((90 + strength * 165 / 100) * 135 / 100).coerceIn(1, 255)
         return try {
             if (Build.VERSION.SDK_INT >= 26) {
                 if (v.hasAmplitudeControl()) v.vibrate(VibrationEffect.createOneShot(ms, amp))
-                else v.vibrate(VibrationEffect.createOneShot(ms + 12L, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else v.vibrate(ms + 12L)
+                else v.vibrate(VibrationEffect.createOneShot(ms + 20L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else v.vibrate(ms + 20L)
             true
         } catch (e: Exception) {
             false

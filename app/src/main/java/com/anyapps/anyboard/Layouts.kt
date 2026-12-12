@@ -10,7 +10,7 @@ const val T_ABC = 6
 const val T_PAD = 8
 
 /**
- * hold: long-press action 1 undo, 2 copy, 3 paste, 4 open clipboard, 5 redo, 6 open emoji. icon: Icons.* or -1.
+ * hold: long-press action 1 undo, 2 copy, 3 paste, 4 open clipboard, 5 redo, 6 open emoji, 7 select all, 8 cut. icon: Icons.* or -1.
  * shiftAlts = long-press popup while Shift is on. ext = the strip under the key also counts as this key.
  * cross = the popup is an arrow pad (up on top, left/down/right below).
  */
@@ -52,10 +52,10 @@ object Layouts {
     // The first symbol is the key's own face on the symbol plate. x v b m carry the symbols that have no other place.
     private val SYM = mapOf(
         'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±",
-        'o' to "[", 'p' to "]",
+        'o' to "[ {", 'p' to "] }",
         'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "\\ |", 'h' to "< « ‹", 'j' to "> » ›",
         'k' to "/ ÷", 'l' to "?",
-        'x' to "× ★", 'v' to "{", 'b' to "}", 'm' to "∆"
+        'm' to "∆"   // × and ★ are behind the * key of the symbol plate, { and } behind [ and ]
     )
 
     private val LAT = mapOf(
@@ -69,7 +69,7 @@ object Layouts {
     )
 
     private val NUMALT = listOf(
-        "1 ¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "2 ² ⅔ ⅖", "3 ³ ¾ ⅗ ⅜", "4 ⁴ ⅘", "5 ⁵ ⅚ ⅝", "6 ⁶", "7 ⁷ ⅞", "8 ⁸", "9 ⁹"
+        "¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "² ⅔ ⅖", "³ ¾ ⅗ ⅜", "⁴ ⅘", "⁵ ⅚ ⅝", "⁶", "⁷ ⅞", "⁸", "⁹"
     )
 
     // Bijoy: vowel letters on the vowel-sign keys, extra marks. (ঁ is on Shift+hold of ন/ণ, ৎ on hold of ত.)
@@ -89,7 +89,7 @@ object Layouts {
         "ও" to "ো", "ৗ" to "ৌ"
     )
 
-    private val HOLD = intArrayOf(1, 2, 2, 3) // z x c v : undo copy copy paste (y = redo, hold 5)
+    private val HOLD = intArrayOf(1, 8, 2, 3) // z x c v : undo cut copy paste (y = redo, hold 5; a = select all, hold 7)
 
     private fun pairs(s: String) = s.split(',').map { it.split(' ') }
 
@@ -145,7 +145,7 @@ object Layouts {
                 "qwertyuiop".let { q ->
                     pairs(BJ1).forEachIndexed { i, p -> top.add(bijoyKey(p, hasant, bnAlt(p[0], numRow, i, q[i]), if (i == 5) 5 else 0)) }
                 }
-                "asdfghjkl".let { q -> pairs(BJ2).forEachIndexed { i, p -> mid.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]))) } }
+                "asdfghjkl".let { q -> pairs(BJ2).forEachIndexed { i, p -> mid.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), if (i == 0) 7 else 0)) } }
                 "zxcvbnm".let { q ->
                     pairs(BJ3).forEachIndexed { i, p -> low.add(bijoyKey(p, hasant, bnAlt(p[0], true, -1, q[i]), if (i < 4) HOLD[i] else 0)) }
                 }
@@ -153,13 +153,14 @@ object Layouts {
                 "qwertyuiop".forEachIndexed { i, c ->
                     top.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, numRow, i), null, if (c == 'y') 5 else 0))
                 }
-                "asdfghjkl".forEach { c -> mid.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1))) }
+                "asdfghjkl".forEach { c -> mid.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1), null, if (c == 'a') 7 else 0)) }
                 "zxcvbnm".forEachIndexed { i, c ->
                     low.add(Key(c.toString(), 1f, T_CHAR, latAlt(c, mode, true, -1), null, if (i < 4) HOLD[i] else 0))
                 }
             }
             val dot = when (mode) {
                 AVRO -> Key("।", 1f, T_CHAR, ". …")
+                BIJOY -> Key(".", 1f, T_CHAR, "। …")   // the Bangla full stop is one long-press away
                 else -> Key(".", 1f, T_CHAR, "…")
             }
             rows.add(top)
@@ -172,7 +173,7 @@ object Layouts {
             val cur = if (bn) sk("৳", "$") else sk("$", "৳")
             rows.add(listOf(sk("!"), sk("@"), sk("#", "№"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*", "× ★"), sk("("), sk(")")))
             rows.add(listOf(
-                sk("~"), sk(":"), sk(";"), sk("√"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("["), sk("]")
+                sk("~"), sk(":"), sk(";"), sk("√"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("[", "{"), sk("]", "}")
             ))
             // the backspace is as wide as the average of a normal key and Enter; the other nine keys give the space
             val w9 = (10f - (1f + 1.5f) / 2f) / 9f

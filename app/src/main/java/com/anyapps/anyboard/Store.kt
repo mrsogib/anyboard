@@ -13,6 +13,31 @@ class Clip(val ts: Long, var pin: Boolean, val kind: Int, val data: String)
 object Store {
     private fun file(ctx: Context) = File(ctx.filesDir, "clips.dat")
 
+    /** a text counts as the same text when only \r\n / \n or spaces at its ends differ */
+    fun normText(t: String): String = t.replace("\r\n", "\n").replace('\r', '\n').trim()
+
+    private fun key(c: Clip): String = if (c.kind == 0) "t" + normText(c.data) else "i" + c.data
+
+    /**
+     * Every item exactly once. If the same text / picture is there more than once, the newest copy is kept
+     * and it gets the pin if any copy had it (a pin never creates a second visible item). True if something was removed.
+     */
+    fun dedupe(list: MutableList<Clip>): Boolean {
+        val best = HashMap<String, Clip>()
+        val pinned = HashSet<String>()
+        for (c in list) {
+            val k = key(c)
+            if (c.pin) pinned.add(k)
+            val b = best[k]
+            if (b == null || c.ts > b.ts) best[k] = c
+        }
+        if (best.size == list.size) return false
+        val it = list.iterator()
+        while (it.hasNext()) { val c = it.next(); if (best[key(c)] !== c) it.remove() }
+        for (c in list) if (key(c) in pinned) c.pin = true
+        return true
+    }
+
     @Synchronized
     fun read(ctx: Context): ArrayList<Clip> {
         val out = ArrayList<Clip>()
@@ -30,6 +55,7 @@ object Store {
             }
         } catch (e: Exception) {
         }
+        dedupe(out)
         return out
     }
 
