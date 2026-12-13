@@ -20,6 +20,9 @@ class Prefs(ctx: Context) {
             is Boolean -> e.putBoolean(k, v)
             is Int -> e.putInt(k, v)
             is String -> e.putString(k, v)
+            is Float -> e.putFloat(k, v)   // before: a Float or Long was silently NOT saved
+            is Long -> e.putLong(k, v)
+            else -> android.util.Log.w("AnyBoard", "Prefs.put: unsupported type for $k: ${v.javaClass.name}")
         }
         e.apply()
     }

@@ -56,26 +56,30 @@ object Layouts {
     private const val SHSYM = "!@#\$%^&*()"
 
     /**
-     * OWNER REQUIREMENT [R1] (README, "Protected requirements"): the symbol positions below, the symbol plate in [build] and the
-     * shifted-Bijoy symbols are the owner's hand-made layout. They were lost once by a "tidy-up" and had to be recovered.
-     * NEVER move, merge, add or remove a symbol here without asking the owner first.
+     * OWNER REQUIREMENT [R1] + [R16] (README, "Protected requirements"): the symbol positions below, the symbol plate in [build]
+     * and the shifted-Bijoy symbols are the owner's hand-made layout. They were lost once by a "tidy-up" and had to be recovered.
+     * NEVER move, merge, add or remove a symbol here without asking the owner first. (z x c n were added on the owner's request,
+     * 13 Dec 2026, because those keys had no symbols at all.)
      *
      * Symbols behind the letter keys. They follow the symbol plate BY POSITION: q..p = the plate's 3rd row, a..l = its 4th row.
      * The first symbol is the key's own face on the plate, the rest are its extras. Each symbol sits behind exactly one letter
-     * key (no key repeats a symbol that another letter key already carries):
+     * key (no letter key repeats a symbol that another letter key already carries):
      *
      *   q w e r t y u i o p :   ~  :  ;  √  _  -  =  +  [  ]
      *   a s d f g h j k l   :   "  '  °  ©  <  >  ∆  {  }
      *   v b m               :   \  /  ?     (the 4th plate row's last three keys)
+     *   z x c n             :   € £ ¥ ₹ ¢ | “ ” ‘ ’ „ | ≤ ≥ π µ | ¿ ¡ § †   (currencies, typographic quotes, maths, Spanish marks)
      *
-     * Plate-only extras (× ★ on *, № on #, ∞ ‰ on %) sit behind the number row instead. Keep this table and the symbol
-     * plate in [build] in sync.
+     * Avro and Bijoy read this same table through their `hint` letter, so every Bangla key (plain and shifted) gets the symbols
+     * of the English key at its position. Plate-only extras (× ★ on *, № on #, ∞ ‰ on %) sit behind the number row instead.
+     * Keep this table and the symbol plate in [build] in sync.
      */
     private val SYM = mapOf(
         'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±", 'o' to "[", 'p' to "]",
         'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "∆", 'k' to "{", 'l' to "}",
-        'v' to "\\ |", 'b' to "/ ÷", 'm' to "?"
-    )   // left to right: ∆ { } on j k l, \ / ? on v b m; × and ★ are behind the * key of the symbol plate
+        'v' to "\\ |", 'b' to "/ ÷", 'm' to "?",
+        'z' to "€ £ ¥ ₹ ¢", 'x' to "“ ” ‘ ’ „", 'c' to "≤ ≥ π µ", 'n' to "¿ ¡ § †"
+    )
 
     private val LAT = mapOf(
         'a' to "à á â ä æ ã å ā", 'e' to "è é ê ë ē ė ę", 'i' to "î ï í ī į ì", 'o' to "ô ö ò ó œ ø ō õ",
@@ -87,10 +91,12 @@ object Layouts {
         'n' to "ং \u0981 ঃ", 't' to "\u09CE", 'r' to "ঋ ৃ \u09DC \u09DD", 'y' to "\u09DF"
     )
 
-    // OWNER REQUIREMENT [R2]: the fractions / superscripts behind the digit keys 1..9 (English) are wanted. They were once removed
-    // by mistake. Do not remove them without asking.
+    // OWNER REQUIREMENT [R2] + [R15] (README, "Protected requirements"): long-press of the digit keys 1..9, 0 (fractions, powers,
+    // and for 0: ⁰ ⁿ ∅ °). They show on the number row AND on the symbol plate's digit row, in English, Avro and Bijoy. In the
+    // Bangla modes the Latin digit comes first, so Latin digits stay reachable. They were once removed by mistake. Do not
+    // remove them without asking.
     private val NUMALT = listOf(
-        "¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "² ⅔ ⅖", "³ ¾ ⅗ ⅜", "⁴ ⅘", "⁵ ⅚ ⅝", "⁶", "⁷ ⅞", "⁸", "⁹"
+        "¹ ½ ⅓ ¼ ⅕ ⅙ ⅛", "² ⅔ ⅖", "³ ¾ ⅗ ⅜", "⁴ ⅘", "⁵ ⅚ ⅝", "⁶", "⁷ ⅞", "⁸", "⁹", "⁰ ⁿ ∅ °"
     )
 
     // Bijoy: vowel letters on the vowel-sign keys, extra marks. (ঁ is on Shift+hold of ন/ণ, ৎ on hold of ত.)
@@ -161,7 +167,7 @@ object Layouts {
                 bn && i == 6 -> "\u0981"   // Shift + hold 7 (&) = ঁ
                 else -> ""
             }
-            Key(ch.toString(), 1f, T_CHAR, if (!bn && i < 9 && page == 0) NUMALT[i] else "", face, 0, -1, behind)
+            Key(ch.toString(), 1f, T_CHAR, (if (bn) "${(i + 1) % 10} " else "") + NUMALT[i], face, 0, -1, behind)
         })
         val sp = Key(name(mode), 5f, T_SPACE, ext = true)
         val enter = Key("", 1.5f, T_ENTER, icon = Icons.ENTER, hold = 6, ext = true)

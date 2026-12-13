@@ -183,7 +183,8 @@ class SettingsActivity : Activity() {
         note("2. anyboard_pins.txt = your pinned texts and the places of your pinned pictures. It is rewritten every time you pin or unpin (see the backup part below).")
         note("3. The built-in lists are inside the app and cannot be edited: about 9,000 common English words with their forms, and the Bangla words. Anything missing there is yours to teach.")
         btn("Read the learned-words file again now") { Dict.get(this).loadLearned(); toast("Reloaded") }
-        btn("Forget words the keyboard learned (keeps your corrections)") { Dict.get(this).clearLearned(); toast("Done") }
+        // OWNER CHOICE [14 Dec 2026]: there is NO one-tap "Forget words the keyboard learned" button. Learned words must not be
+        // wiped by a single tap by accident. To drop a word, delete its line in "Edit learned words" below (a deliberate, visible act).
 
         sub("Learned words file")
         s7 = TextView(this)
@@ -315,10 +316,8 @@ class SettingsActivity : Activity() {
         btn("Battery: let AnyBoard run in the background") {
             try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (e: Exception) { toast("Open the battery settings of your phone") }
         }
-        btn("Clear clipboard history (keeps pinned items)") {
-            Store.write(this, Store.read(this).filter { it.pin })
-            toast("Done")
-        }
+        // OWNER CHOICE [14 Dec 2026]: there is NO "Clear clipboard history" button in Settings. The user must not wipe the clipboard
+        // history explicitly here; unpinned items leave by themselves after 6 hours, pinned items stay until they are unpinned.
         setContentView(sv)
     }
 

@@ -243,8 +243,26 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             return
         }
         if (swipeBest != null) return
-        refreshSugg()
+        // CHANGE [14 Dec 2026, selection highlight flicker]
+        //  WHAT: no suggestion work for every single selection step. While text is selected the bar is cleared once and nothing
+        //        is read from the editor; otherwise the refresh waits 60 ms and several quick steps make ONE refresh.
+        //  WHY:  every select path (Select plate, Space double-tap slide, Space swipe) ends in setSelection, and every
+        //        setSelection comes back here as onUpdateSelection. The old code then asked the editor for text twice
+        //        (refreshSugg -> wordBefore / wordAfter) and rebuilt the bar views on each step. Reading the editor and
+        //        re-laying out the keyboard in the middle of a selection change is the one thing all selection ways share,
+        //        and in some editors it makes the highlight repaint (flicker). Suggestions mean nothing for a selection anyway.
+        //  WHEN: on every onUpdateSelection that is not typing (typing refreshes the bar itself, unchanged).
+        //  (OLD: refreshSugg() right here, on every selection update.)
+        if (selA != selB) {
+            rh.removeCallbacks(suggRun)
+            if (sugg.isNotEmpty()) { sugg = emptyList(); refreshBar() }
+            return
+        }
+        rh.removeCallbacks(suggRun)
+        rh.postDelayed(suggRun, 60)
     }
+
+    private val suggRun = Runnable { try { refreshSugg() } catch (e: Exception) { Log.w("AnyBoard", "suggRun failed", e) } }
 
     // Floating mode: only the keyboard rectangle is touchable, the app is not resized.
     override fun onComputeInsets(outInsets: InputMethodService.Insets?) {
@@ -719,6 +737,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }.start()
         }
         val u = shotUri
+        // CHANGE [14 Dec 2026, stale chip] WHAT: a chip older than 15 minutes is not shown even if no new lookup ran yet. WHY: the
+        // remembered address was only replaced by the next lookup (at most every 20 s, and only when the bar was redrawn), so an
+        // expired screenshot could still be offered. (OLD: return u without an age check.)
+        val age = u?.let { synchronized(shotTimes) { shotTimes[it] } }
+        if (age != null && System.currentTimeMillis() / 1000 - age > 15 * 60L) return null
         return if (u != null && u != chipShotUsed) u else null
     }
 
@@ -1017,19 +1040,166 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         })
     }
 
+    // =====================================================================================================================
+    // NEW [13 Dec 2026, joystick rewrite] - Select plate arrows (Up / Down / Left / Right).
+    //
+    // WHAT: one clear rule set for the four arrows (Select OFF = the caret moves, Select ON = the selection grows / shrinks
+    //       from a fixed anchor; the same code path, only the last step differs, see joyGo):
+    //         Up / Down   tap        = one VISUAL line up / down (word-wrap aware, the editor itself decides)
+    //                     double tap = to the previous / next line break (paragraph start / end; see joyPara)
+    //                     hold       = to the very first / very last character of the text
+    //         Left / Right tap       = one character (a whole visible character, e.g. a Bangla joint letter, is one step)
+    //                     double tap = to the end of the word (letters, digits and "_" are word characters; a space or any
+    //                                  other symbol ends the word; see isWordCh / joyWord)
+    //                     hold       = to the start / end of the VISUAL line (word-wrap aware, not the line break)
+    // WHY:  Android has NO call that tells an input method where a wrapped line starts or ends (an InputConnection only gives
+    //       text and caret numbers; only the editor's own layout knows the wrapping). Research (Android reference for
+    //       ArrowKeyMovementMethod / BaseMovementMethod: up() "moves the cursor ... by one line", lineStart() / lineEnd()
+    //       are the line-start / line-end actions; no ready-made snippet for an IME exists) gives the only reliable recipe:
+    //         - for everything that depends on word wrap (visual line up / down, visual line start / end) send the editor its
+    //           own DPAD_UP / DPAD_DOWN / MOVE_HOME / MOVE_END key (with META_SHIFT_ON when selecting) so ITS layout is used;
+    //         - for everything that does not depend on wrapping (characters, words, line breaks, text start / end) compute the
+    //           target here from the text and the editor's LIVE selection (readSel) and send ONE setSelection(anchor, end).
+    //       The old code mixed cached caret numbers (selA / selB, remembered curPos) with these calls; the cached numbers were
+    //       late or stale after a previous key, so every arrow could "do crazy stuff" separately (the owner saw it on all four).
+    // WHEN: on every press of an arrow of the Select plate. Double tap window: JOY_DBL_MS. Hold: 550 ms.
+    //       NOTE: this replaces owner requirement R5 ("no double tap on the Select plate") on the owner's own request.
+    // The old versions are kept below as comments ("OLD (commented out ...)") and are no longer called.
+    // =====================================================================================================================
+    private val JOY_DBL_MS = 260L     // two presses closer than this = a double tap
+    private val JOY_EDGE_CHARS = 28   // Up / Down: closer than this to the start / end of the text = already on the first / last line
+
+    /** Word character: letter, digit, "_" (the one connector) and the marks that belong to a letter (Bangla vowel signs, ZWJ / ZWNJ). */
+    private fun isWordCh(c: Char): Boolean {
+        if (c == '_' || c.isLetterOrDigit()) return true
+        val t = Character.getType(c)
+        return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt() ||
+            t == Character.ENCLOSING_MARK.toInt() || c == '\u200C' || c == '\u200D'
+    }
+
+    /** The end that moves: the caret, or (selecting) the end of the selection that is not the anchor. */
+    private fun joyFrom(sel: SelSnap, dir: Int): Int =
+        if (selMode) { val a = anchorFor(sel, selAnchor); if (sel.s == sel.e) sel.s else if (a == sel.s) sel.e else sel.s }
+        else if (sel.s == sel.e) sel.s else if (dir < 0) sel.s else sel.e   // a plain move first leaves a selection at its edge
+
+    /** The ONE place that writes the result: Select on = anchor stays, moving end goes to [target]; Select off = caret at [target]. */
+    private fun joyGo(ic: InputConnection, sel: SelSnap, target: Int) {
+        val t = target.coerceIn(0, sel.base + sel.text.length)
+        if (selMode) { val a = anchorFor(sel, selAnchor); selAnchor = a; ic.setSelection(a, t) } else ic.setSelection(t, t)
+    }
+
+    /** Left / Right tap: one visible character. */
+    private fun joyChar(dir: Int) {
+        val ic = currentInputConnection ?: return
+        try {
+            val sel = readSel(ic)
+            if (sel == null) { if (selMode) plateStep(dir) else moveBy(dir); return }   // editor does not report its selection: old way
+            val from = joyFrom(sel, dir)
+            if (!selMode && sel.s != sel.e) { ic.setSelection(from, from); return }     // plain move: collapse to the edge, like Gboard
+            val n = graphemeAt(sel.text, from - sel.base, dir)
+            if (n > 0) joyGo(ic, sel, from + dir * n)
+        } catch (e: Exception) { Log.w("AnyBoard", "joyChar failed", e) }
+    }
+
+    /** Left / Right double tap: to the end (Right) / start (Left) of the word. At a space or symbol it first skips those. */
+    private fun joyWord(dir: Int) {
+        val ic = currentInputConnection ?: return
+        try {
+            val sel = readSel(ic) ?: return
+            val t = sel.text
+            var i = (joyFrom(sel, dir) - sel.base).coerceIn(0, t.length)
+            if (dir > 0) { while (i < t.length && !isWordCh(t[i])) i++; while (i < t.length && isWordCh(t[i])) i++ }
+            else { while (i > 0 && !isWordCh(t[i - 1])) i--; while (i > 0 && isWordCh(t[i - 1])) i-- }
+            joyGo(ic, sel, sel.base + i)
+        } catch (e: Exception) { Log.w("AnyBoard", "joyWord failed", e) }
+    }
+
     /**
-     * An arrow of the Select plate.
-     *  - one tap: one [step]
-     *  - hold: the long [jump] (start / end of the line or of the text)
-     * OWNER REQUIREMENT [R5] (README, "Protected requirements"): there is NO double tap on the Select plate buttons, on purpose.
-     * Do not add one back. With Select switched on, tap and hold extend the selection instead of moving the caret.
+     * Up / Down double tap: to the previous / next LINE BREAK (a real new line typed with Enter, not a wrap).
+     * Up: start of this paragraph; if already there, start of the previous one. Down: end of this paragraph; if already there,
+     * end of the next one.
      */
-    private fun arrowTile(icon: Int, step: () -> Unit, jump: () -> Unit): FrameLayout {
+    private fun joyPara(dir: Int) {
+        val ic = currentInputConnection ?: return
+        try {
+            val sel = readSel(ic) ?: return
+            val t = sel.text
+            val i = (joyFrom(sel, dir) - sel.base).coerceIn(0, t.length)
+            val j: Int
+            if (dir < 0) {
+                var ps = t.lastIndexOf('\n', i - 1) + 1
+                if (ps == i && i > 0) ps = t.lastIndexOf('\n', i - 2) + 1
+                j = ps
+            } else {
+                var pe = t.indexOf('\n', i); if (pe < 0) pe = t.length
+                if (pe == i && i < t.length) { pe = t.indexOf('\n', i + 1); if (pe < 0) pe = t.length }
+                j = pe
+            }
+            joyGo(ic, sel, sel.base + j)
+        } catch (e: Exception) { Log.w("AnyBoard", "joyPara failed", e) }
+    }
+
+    /** Up / Down hold: the first / last character of the whole text. */
+    private fun joyDoc(dir: Int) {
+        val ic = currentInputConnection ?: return
+        flushAvro()
+        try {
+            val sel = readSel(ic)
+            val target = if (dir < 0) 0 else docEnd()
+            if (sel == null) moveTo(target) else joyGo(ic, sel, target)
+        } catch (e: Exception) { Log.w("AnyBoard", "joyDoc failed", e) }
+    }
+
+    /**
+     * Up / Down tap: one VISUAL line. The editor's own DPAD_UP / DPAD_DOWN key does it (so word wrap is right; with Select on the
+     * key carries Shift). Exception: in a single-line field, or when the caret is already on the first / last line, a key
+     * could move the focus to another view (the cursor vanishes), so the caret goes to the start / end of the text instead.
+     * "First / last line" is judged from the text: a line break is missing and fewer than JOY_EDGE_CHARS characters remain.
+     */
+    private fun joyLine(dir: Int) {
+        val ic = currentInputConnection ?: return
+        flushAvro()
+        try {
+            val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: ""
+            val after = ic.getTextAfterCursor(60, 0)?.toString() ?: ""
+            val onEdge = if (dir < 0) !before.contains('\n') && before.length < JOY_EDGE_CHARS
+                         else !after.contains('\n') && after.length < JOY_EDGE_CHARS
+            if (!isMulti() || onEdge) { joyDoc(dir); return }
+            moveByKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN, selMode)
+        } catch (e: Exception) { Log.w("AnyBoard", "joyLine failed", e) }
+    }
+
+    /** Left / Right hold: start / end of the VISUAL line (word wrap), not of the paragraph. The editor's Home / End key does it. */
+    private fun joyEdge(end: Boolean) {
+        val ic = currentInputConnection ?: return
+        flushAvro()
+        try {
+            if (isMulti()) { moveByKey(if (end) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME, selMode); return }
+            val sel = readSel(ic)   // single-line field: the line is the whole text
+            val target = if (end) lineEnd() else lineStart()
+            if (sel == null) moveTo(target) else joyGo(ic, sel, target)
+        } catch (e: Exception) { Log.w("AnyBoard", "joyEdge failed", e) }
+    }
+
+    /**
+     * One arrow of the Select plate: tap = [step], a tap within JOY_DBL_MS of the previous one = [dbl], hold 550 ms = [jump].
+     * CHANGE [14 Dec 2026, owner request]: tapping continuously is ONE [step] followed by several [dbl] (every further quick tap is
+     * another double tap). OLD: the series alternated step, dbl, step, dbl, which made fast tapping move one character and
+     * then a word in turn.
+     * The first tap already did its [step] (no waiting, so single taps stay instant); [dbl] then works from where the caret is.
+     */
+    private fun arrowTile(icon: Int, step: () -> Unit, dbl: () -> Unit, jump: () -> Unit): FrameLayout {
         val f = iconOnly(icon)
         val r = Runnable { jump() }
+        var lastDown = 0L
         f.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { flushAvro(); step(); rh.postDelayed(r, 450) }
+                MotionEvent.ACTION_DOWN -> {
+                    flushAvro(); rh.removeCallbacks(r)
+                    val now = SystemClock.uptimeMillis()
+                    if (lastDown != 0L && now - lastDown <= JOY_DBL_MS) { lastDown = now; dbl() } else { lastDown = now; step() }   // lastDown = now (OLD: 0L): a quick series stays a series of double taps
+                    rh.postDelayed(r, 550)
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rh.removeCallbacks(r)
             }
             true
@@ -1040,6 +1210,34 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         })
         return f
     }
+
+    // OLD (commented out, not deleted) - the arrowTile without double tap (owner requirement R5), replaced by the joystick block above:
+    // /**
+    //  * An arrow of the Select plate.
+    //  *  - one tap: one [step]
+    //  *  - hold: the long [jump] (start / end of the line or of the text)
+    //  * OWNER REQUIREMENT [R5] (README, "Protected requirements"): there is NO double tap on the Select plate buttons, on purpose.
+    //  * Do not add one back. With Select switched on, tap and hold extend the selection instead of moving the caret.
+    //  */
+    // // CHANGE [13 Dec 2026, fix 3d] WHAT: the hold time is 550 ms (was 450) and a pending hold is cancelled when a new press starts.
+    // // WHY: a slightly slow tap counted as a hold and jumped to the line / text start or end, and a leftover hold from the
+    // // previous press could fire during the next one. WHEN: every press on a Select plate arrow. The jump itself (R5) is unchanged.
+    // private fun arrowTile(icon: Int, step: () -> Unit, jump: () -> Unit): FrameLayout {
+    //     val f = iconOnly(icon)
+    //     val r = Runnable { jump() }
+    //     f.setOnTouchListener { _, e ->
+    //         when (e.actionMasked) {
+    //             MotionEvent.ACTION_DOWN -> { flushAvro(); rh.removeCallbacks(r); step(); rh.postDelayed(r, 550) }
+    //             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rh.removeCallbacks(r)
+    //         }
+    //         true
+    //     }
+    //     f.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {   // same guard as in rep()
+    //         override fun onViewAttachedToWindow(x: View) {}
+    //         override fun onViewDetachedFromWindow(x: View) { rh.removeCallbacks(r) }
+    //     })
+    //     return f
+    // }
 
     private fun panelW() = if (prefs.floating) floatW() else if (prefs.oneHand != 0) (dm.widthPixels * 0.82f).toInt() else dm.widthPixels
 
@@ -1156,20 +1354,23 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     //         if (select) ic.setSelection(curAnchor, curPos) else { curAnchor = curPos; ic.setSelection(curPos, curPos) }
     //     } catch (e: Exception) { Log.w("AnyBoard", "moveBy failed", e) }
     // }
+    // CHANGE [13 Dec 2026, fix 3a - Select plate Left / Right]
+    //  WHAT: every step now starts from the editor's LIVE caret (readSel) instead of a remembered position.
+    //  WHY:  for 600 ms the old code trusted its own curPos. After Up / Down, a hold-jump or typing inside that time the
+    //        remembered position was stale, so the next Left jumped back to the old place ("acts abnormally from time to time").
+    //  WHEN: on every tap of Left / Right while Select is off (with Select on, plateStep is used, unchanged).
     private fun moveBy(dir: Int) {
         val ic = currentInputConnection ?: return
         try {
-            val now = SystemClock.uptimeMillis()
-            if (now - curAt > 600L) {   // a new swipe starts from the real caret
-                val had = selA != selB
-                curPos = if (dir < 0) minOf(selA, selB) else maxOf(selA, selB)
-                curAnchor = curPos
-                if (had) { ic.setSelection(curPos, curPos); curAt = now; return }
-            }
-            curAt = now
-            val step = graphemeStep(ic, dir)
+            // Every step starts from the editor's LIVE caret. (OLD: for 600 ms it trusted its own remembered position, which went
+            // stale after Up / Down / a hold-jump / typing, so the next Left jumped back to the old place.)
+            val sel = readSel(ic)
+            val a = sel?.s ?: minOf(selA, selB)
+            val b = sel?.e ?: maxOf(selA, selB)
+            if (a != b) { val p = if (dir < 0) a else b; ic.setSelection(p, p); curPos = p; curAnchor = p; return }
+            val step = if (sel != null) graphemeAt(sel.text, a - sel.base, dir) else graphemeStep(ic, dir)
             if (step == 0) return
-            curPos = maxOf(0, curPos + dir * step)
+            curPos = maxOf(0, a + dir * step)
             curAnchor = curPos
             ic.setSelection(curPos, curPos)
         } catch (e: Exception) { Log.w("AnyBoard", "moveBy failed", e) }
@@ -1303,8 +1504,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         //     ic.setSelection(ext, ext)
         //     rh.postDelayed({ extendFrom = -1 }, 500)
         // } else
-        if (selA != selB) {
-            val p = if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_MOVE_HOME) minOf(selA, selB) else maxOf(selA, selB)
+        // CHANGE [13 Dec 2026, fix 3b] WHAT: collapse from the editor's LIVE selection. WHY: selA / selB come from onUpdateSelection and
+        // can be late or stale, which moved the caret to the wrong end. WHEN: on Up / Down / Home / End without Select.
+        val ls = readSel(ic)
+        val la = ls?.s ?: minOf(selA, selB)
+        val lb = ls?.e ?: maxOf(selA, selB)
+        if (la != lb) {
+            val p = if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_MOVE_HOME) la else lb
             ic.setSelection(p, p)
         }
         sendKey(code)
@@ -1315,37 +1521,43 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return (it and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
     }
 
-    // Up / Down follow the editor's own visual lines (so word wrap is right) by sending its Up / Down keys.
-    // In a single-line field, or within the first / last line of the text, it jumps to the start / end instead,
-    // so the focus never leaves the field.
-    private fun moveLine(dir: Int, select: Boolean) {
-        val ic = currentInputConnection ?: return
-        try {
-            if (!select && selA != selB) {
-                val p = if (dir < 0) minOf(selA, selB) else maxOf(selA, selB)
-                ic.setSelection(p, p)
-            }
-            val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: ""
-            val after = ic.getTextAfterCursor(60, 0)?.toString() ?: ""
-            val nearEdge = if (dir < 0) !before.contains('\n') && before.length < 28 else !after.contains('\n') && after.length < 28
-            if (!isMulti() || nearEdge) {
-                val target = if (dir < 0) 0 else docEnd()
-                // the anchor comes from the editor's live selection (see anchorFor); the old read of selA / selB could be stale
-                val anchor = readSel(ic)?.let { anchorFor(it, selAnchor) } ?: minOf(selA, selB)
-                selAnchor = anchor
-                ic.setSelection(if (select) anchor else target, target)
-                return
-            }
-            moveByKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN, select)
-        } catch (e: Exception) { Log.w("AnyBoard", "moveLine failed", e) }
-    }
+    // OLD (commented out, not deleted) - moveLine / lineJump, replaced by joyLine / joyEdge in the joystick block (13 Dec 2026):
+    // // Up / Down follow the editor's own visual lines (so word wrap is right) by sending its Up / Down keys.
+    // // In a single-line field, or within the first / last line of the text, it jumps to the start / end instead,
+    // // so the focus never leaves the field.
+    // private fun moveLine(dir: Int, select: Boolean) {
+    //     val ic = currentInputConnection ?: return
+    //     try {
+    //         // CHANGE [13 Dec 2026, fix 3b] WHAT: collapse from the editor's LIVE selection. WHY: the cached selA / selB can be stale, so Up
+    //         // / Down started from the wrong place. WHEN: on every Up / Down press of the Select plate.
+    //         val ls = readSel(ic)
+    //         val la = ls?.s ?: minOf(selA, selB)
+    //         val lb = ls?.e ?: maxOf(selA, selB)
+    //         if (!select && la != lb) {
+    //             val p = if (dir < 0) la else lb
+    //             ic.setSelection(p, p)
+    //         }
+    //         val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: ""
+    //         val after = ic.getTextAfterCursor(60, 0)?.toString() ?: ""
+    //         val nearEdge = if (dir < 0) !before.contains('\n') && before.length < 28 else !after.contains('\n') && after.length < 28
+    //         if (!isMulti() || nearEdge) {
+    //             val target = if (dir < 0) 0 else docEnd()
+    //             // the anchor comes from the editor's live selection (see anchorFor); the old read of selA / selB could be stale
+    //             val anchor = readSel(ic)?.let { anchorFor(it, selAnchor) } ?: minOf(selA, selB)
+    //             selAnchor = anchor
+    //             ic.setSelection(if (select) anchor else target, target)
+    //             return
+    //         }
+    //         moveByKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN, select)
+    //     } catch (e: Exception) { Log.w("AnyBoard", "moveLine failed", e) }
+    // }
 
-    // hold Left / Right: start / end of the visual line (Home / End keys); plain text positions in single-line fields
-    private fun lineJump(end: Boolean) {
-        flushAvro()
-        if (isMulti()) moveByKey(if (end) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME, selMode)
-        else moveTo(if (end) lineEnd() else lineStart())
-    }
+    // // hold Left / Right: start / end of the visual line (Home / End keys); plain text positions in single-line fields
+    // private fun lineJump(end: Boolean) {
+    //     flushAvro()
+    //     if (isMulti()) moveByKey(if (end) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME, selMode)
+    //     else moveTo(if (end) lineEnd() else lineStart())
+    // }
 
     private fun sendKey(code: Int, meta: Int = 0) {
         val ic = currentInputConnection ?: return
@@ -1365,16 +1577,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     // lineStart / lineEnd read at most 5,000 characters around the caret, so in a single line longer than that Home / End stop
     // at 5,000 characters. Fine for normal text; a known limit, not a bug.
+    // CHANGE [13 Dec 2026, fix 3c] lineStart / lineEnd: WHAT: the caret is read live. WHY: the cached selA / selB could be stale, so a
+    // hold-jump to the line start / end landed on the wrong line. WHEN: on hold of Left / Right and in the single-line Home / End.
     private fun lineStart(): Int {
         val before = currentInputConnection?.getTextBeforeCursor(5000, 0)?.toString() ?: ""
         val i = before.lastIndexOf('\n')
-        return minOf(selA, selB) - (before.length - (i + 1))
+        return (currentInputConnection?.let { readSel(it)?.s } ?: minOf(selA, selB)) - (before.length - (i + 1))
     }
 
     private fun lineEnd(): Int {
         val after = currentInputConnection?.getTextAfterCursor(5000, 0)?.toString() ?: ""
         val i = after.indexOf('\n')
-        return maxOf(selA, selB) + (if (i < 0) after.length else i)
+        return (currentInputConnection?.let { readSel(it)?.e } ?: maxOf(selA, selB)) + (if (i < 0) after.length else i)
     }
 
     private fun docEnd(): Int {
@@ -1385,8 +1599,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // Joystick: four equal arrow buttons around the Select button, then one column of equal buttons.
-    // Tap: one step (no double tap).
-    // Hold an arrow: Left / Right = start / end of the line, Up / Down = start / end of the text.
+    // Tap: one step. Double tap: Left / Right = word, Up / Down = line break. Hold: Left / Right = visual line start / end, Up / Down = text start / end.
+    // (OLD: "Tap: one step (no double tap)" - changed on the owner's request, 13 Dec 2026.)
     private fun editView(): View {
         val main = LinearLayout(this)
         main.orientation = LinearLayout.HORIZONTAL
@@ -1397,10 +1611,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // Left / Right: while Select is on, plateStep (one setSelection, no blink, works from an empty selection too).
         // Without Select, moveBy as before. (OLD: moveBy(-1, selMode) / moveBy(1, selMode), whose select path collapsed
         // the selection and read stale callbacks; it is no longer called with select = true.)
-        val left = round(arrowTile(Icons.LEFT, { if (selMode) plateStep(-1) else moveBy(-1) }) { lineJump(false) })
-        val right = round(arrowTile(Icons.RIGHT, { if (selMode) plateStep(1) else moveBy(1) }) { lineJump(true) })
-        val up = round(arrowTile(Icons.UP, { moveLine(-1, selMode) }) { moveTo(0) })
-        val down = round(arrowTile(Icons.DOWN, { moveLine(1, selMode) }) { moveTo(docEnd()) })
+        // NEW [13 Dec 2026, joystick rewrite]: tap / double tap / hold per arrow, see the joystick block (joyChar, joyWord, joyLine,
+        // joyPara, joyDoc, joyEdge). Left / Right: char | word | visual line start / end. Up / Down: visual line | line break | text start / end.
+        val left = round(arrowTile(Icons.LEFT, { joyChar(-1) }, { joyWord(-1) }) { joyEdge(false) })
+        val right = round(arrowTile(Icons.RIGHT, { joyChar(1) }, { joyWord(1) }) { joyEdge(true) })
+        val up = round(arrowTile(Icons.UP, { joyLine(-1) }, { joyPara(-1) }) { joyDoc(-1) })
+        val down = round(arrowTile(Icons.DOWN, { joyLine(1) }, { joyPara(1) }) { joyDoc(1) })
+        // OLD (commented out, not deleted):
+        // val left = round(arrowTile(Icons.LEFT, { if (selMode) plateStep(-1) else moveBy(-1) }) { lineJump(false) })
+        // val right = round(arrowTile(Icons.RIGHT, { if (selMode) plateStep(1) else moveBy(1) }) { lineJump(true) })
+        // val up = round(arrowTile(Icons.UP, { moveLine(-1, selMode) }) { moveTo(0) })
+        // val down = round(arrowTile(Icons.DOWN, { moveLine(1, selMode) }) { moveTo(docEnd()) })
         val sel = textTile("Select", if (selMode) pal.accent else pal.key, if (selMode) onColor(pal.accent) else pal.text)
         sel.background = rr(if (selMode) pal.accent else pal.key, 28f)
         sel.setOnClickListener {
@@ -1533,15 +1754,27 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // ================================================================ clipboard
     private fun sixHours() = 6L * 3600L * 1000L
 
+    // CHANGE [14 Dec 2026, screenshots: 60 minutes, at most 5]
+    //  WHAT: screenshots (the unpinned pictures in the image tray) are remembered for 60 minutes only (was 6 hours, owner
+    //        requirements R7 / R13 changed on the owner's request) and at most 5 are shown (was 10 from the phone's gallery).
+    //        Copied TEXT keeps its 6 hours. Pinned pictures stay until unpinned.
+    //  WHY:  the owner wants the screenshot tray short and fresh.
+    //  WHEN: when the keyboard loads / saves clips and every time the clipboard plate is drawn.
+    private fun shotLife() = 60L * 60L * 1000L
+    private val SHOT_MAX = 5
+    /** How long an UNPINNED item is kept: 60 minutes for a picture, 6 hours for text. */
+    private fun lifeOf(c: Clip) = if (c.kind == 1) shotLife() else sixHours()
+    private val shotTimes = HashMap<String, Long>()   // screenshot uri -> time it was added (seconds since 1970), see recentShots
+
     private fun loadClips() {
         clips.clear()
         val now = System.currentTimeMillis()
-        Store.read(this).forEach { if (it.pin || now - it.ts <= sixHours()) clips.add(it) }
+        Store.read(this).forEach { if (it.pin || now - it.ts <= lifeOf(it)) clips.add(it) }   // OLD: sixHours() for every kind
     }
 
     private fun pruneClips() {
         val now = System.currentTimeMillis()
-        clips.removeAll { !it.pin && now - it.ts > sixHours() }
+        clips.removeAll { !it.pin && now - it.ts > lifeOf(it) }   // OLD: sixHours() for every kind
     }
 
     private var saveFailToasted = false
@@ -1585,7 +1818,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         clips.removeAll(same.toSet())
         clips.add(0, Clip(System.currentTimeMillis(), pin, 0, t))
         val now = System.currentTimeMillis()
-        clips.removeAll { !it.pin && now - it.ts > sixHours() }
+        clips.removeAll { !it.pin && now - it.ts > lifeOf(it) }   // OLD: sixHours() for every kind
         while (clips.count { !it.pin } > 40) {
             val last = clips.lastOrNull { !it.pin } ?: break
             clips.remove(last)
@@ -1713,10 +1946,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 args.add("%Screenshots/%")
             }
             sel += ")"
-            contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID), sel, args.toTypedArray(), "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
+            contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED), sel, args.toTypedArray(), "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
                 var n = 0
                 while (c.moveToNext() && n < limit) {
-                    out.add(ContentUris.withAppendedId(uri, c.getLong(0)).toString())
+                    val u = ContentUris.withAppendedId(uri, c.getLong(0)).toString()
+                    out.add(u)
+                    synchronized(shotTimes) { shotTimes[u] = c.getLong(1) }   // CHANGE [14 Dec 2026]: remember the age of each picture
                     n++
                 }
             }
@@ -1778,6 +2013,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    // CHANGE [13 Dec 2026, fix 1 - picture paste]
+    //  WHAT: when the target app refuses the picture (commitContent returns false) nothing is put on the clipboard any more;
+    //        only a short message is shown.
+    //  WHY:  the old fallback copied the picture's content:// address to the clipboard. Pasting in such an app then gave that
+    //        address as plain text, which looked like random clipboard text.
+    //  WHEN: only when the app does not accept pictures from a keyboard. Apps that accept them work as before.
     // isFile = a pinned image (linked by file path); otherwise a screenshot uri from the gallery
     private fun insertImage(src: String, isFile: Boolean) {
         val ic = currentInputConnection
@@ -1794,11 +2035,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }
         } catch (e: Exception) { Log.w("AnyBoard", "insertImage failed", e) }
         if (!ok) {
-            try {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newUri(contentResolver, "image", uri))
-                Toast.makeText(this, "This app can't take images from the keyboard. Image copied: long-press the field and paste.", Toast.LENGTH_LONG).show()
-            } catch (e: Exception) { Log.w("AnyBoard", "insertImage failed", e) }
+            // The app does not accept pictures from a keyboard. Nothing is put on the clipboard on purpose: a picture address
+            // there came out as odd text when pasted into such an app. (OLD fallback: setPrimaryClip(ClipData.newUri(...)).)
+            Toast.makeText(this, "This app can't take pictures from the keyboard", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2060,7 +2299,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // screenshots. OWNER REQUIREMENT [R13] (README): screenshots show only for the SAME 6 hours as copied text; nothing older
         // is listed here (pinned pictures stay until unpinned). The tray appears at once with what we keep; the screenshots are
         // looked up on a background thread and added when ready (never blocks typing).
-        val pinnedImgs = clips.filter { it.kind == 1 }.sortedWith(compareByDescending<Clip> { it.pin }.thenByDescending { it.ts })
+        // CHANGE [14 Dec 2026] unpinned pictures older than 60 minutes are not listed even if the keyboard has been running since
+        // (OLD: no age check at draw time, only when the clips were loaded).
+        val nowMs = System.currentTimeMillis()
+        val pinnedImgs = clips.filter { it.kind == 1 && (it.pin || nowMs - it.ts <= shotLife()) }.sortedWith(compareByDescending<Clip> { it.pin }.thenByDescending { it.ts })
+        val unpinnedImgs = pinnedImgs.count { !it.pin }
         val pinnedPaths = pinnedImgs.map { it.data }.toSet()
         val hs = HorizontalScrollView(this)
         hs.isHorizontalScrollBarEnabled = false
@@ -2072,7 +2315,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             if (clipSelMode) return
             list.forEach { u -> if (u !in hiddenShots) row.addView(thumbCell(null, u), mgn(ll(dp(84), dp(84)), 2)) }
         }
-        if (liveShots.isNotEmpty()) fillLive(liveShots.filter { it !in hiddenShots && !pinnedPaths.contains(shotPaths[it] ?: "") })
+        // CHANGE [14 Dec 2026, screenshots: 60 minutes, at most 5, no stale ones]
+        //  WHAT: the live list is cut by age (60 min) at the moment it is drawn, and to at most SHOT_MAX - (unpinned pictures already shown).
+        //  WHY:  the list was remembered in memory and drawn as it was, so screenshots that had passed their time still showed until
+        //        the background lookup came back (and a lookup that found nothing never removed them).
+        fun freshLive(l: List<String>): List<String> {
+            val nowS = System.currentTimeMillis() / 1000
+            return l.filter { it !in hiddenShots && !pinnedPaths.contains(shotPaths[it] ?: "") &&
+                    (synchronized(shotTimes) { shotTimes[it] } ?: 0L) >= nowS - shotLife() / 1000 }.take((SHOT_MAX - unpinnedImgs).coerceAtLeast(0))
+        }
+        if (liveShots.isNotEmpty()) fillLive(freshLive(liveShots))   // OLD: fillLive(liveShots.filter { not hidden, not pinned })
         hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
         col.addView(hs, ll(-1, -2))
         hs.setOnScrollChangeListener { _, _, _, _, _ -> loadVisibleThumbs(hs, row) }
@@ -2080,7 +2332,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 15000L) {
             liveBusy = true
             Thread {
-                val found = try { recentShots((sixHours() / 60000L).toInt(), 10) } catch (t: Throwable) { emptyList() }   // [R13] same 6 hours as text
+                val found = try { recentShots((shotLife() / 60000L).toInt(), SHOT_MAX) } catch (t: Throwable) { emptyList() }   // [R13] 60 minutes, at most 5 (OLD: 6 hours, 10)
                 // the file path of each picture, to hide a screenshot that is already pinned
                 val paths = HashMap<String, String>()
                 found.forEach { u -> pathOf(u)?.let { paths[u] = it } }
@@ -2093,7 +2345,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     // draw them into this tray only if this very plate is still open and has not got them yet
                     if (changed && viewMode == 1 && hs.isAttachedToWindow) {
                         val now = clips.filter { it.kind == 1 }.map { it.data }.toSet()
-                        fillLive(found.filter { !now.contains(paths[it] ?: "") })
+                        // CHANGE [14 Dec 2026]: first take away the live pictures drawn earlier, otherwise old ones stayed and the new
+                        // ones were added after them (OLD: only fillLive, so expired screenshots were never removed).
+                        if (row.childCount > pinnedImgs.size) row.removeViews(pinnedImgs.size, row.childCount - pinnedImgs.size)
+                        fillLive(freshLive(found.filter { !now.contains(paths[it] ?: "") }))
                         hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
                         hs.post { loadVisibleThumbs(hs, row) }
                     }
@@ -2174,9 +2429,21 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return a.substring(0, i)
     }
 
-    /** After a picked word went in: a space follows it only at the very end of the text (never a second space, never before a "." ","). */
+    // CHANGE [13 Dec 2026, fix 2 - space after a picked suggestion]
+    //  WHAT: a space is added after the picked word unless the next character is already a space / new line or a closing mark.
+    //  WHY:  the old rule needed "nothing at all after the cursor". Many apps (web fields, chat boxes) report a hidden
+    //        character there even at the end of the text, so the rule was false and no space came.
+    //  WHEN: after every tap on a suggestion (bar or list), in English, Avro and Bijoy. Never a second space, never before . ,
+    // Some apps (web fields, chat boxes) report a hidden character after the cursor even at the end, so "end of text" was
+    // never true there and no space came. Now: a space unless the next character is already a space / new line or a closing
+    // mark ( . , ; : ! ? ) ] } " ' । ). (OLD: only when nothing at all followed the cursor.)
     private fun spaceIfAtEnd(ic: InputConnection) {
-        if (ic.getTextAfterCursor(1, 0)?.toString().isNullOrEmpty()) ic.commitText(" ", 1)
+        val n = ic.getTextAfterCursor(1, 0)?.toString()
+        if (n.isNullOrEmpty()) { ic.commitText(" ", 1); return }
+        val c = n[0]
+        if (c.isWhitespace()) return
+        if (".,;:!?)]}\"'\u0964\u0965".indexOf(c) >= 0) return
+        ic.commitText(" ", 1)
     }
 
     private fun flushAvro() {
