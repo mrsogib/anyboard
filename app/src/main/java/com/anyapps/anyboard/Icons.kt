@@ -122,19 +122,23 @@ object Icons {
                 fill()
                 for (dx in listOf(-0.5f, 0.5f)) for (dy in listOf(-0.5f, 0.5f)) rect(dx - 0.4f, dy - 0.4f, dx + 0.4f, dy + 0.4f, 0.15f)
             }
+            // OWNER REQUIREMENT [R14] (README): the Select (I-beam) and Clipboard icons are drawn a bit WIDER than the others
+            // (about 1.2 x). Like every icon they are sized from min(width, height) of their button, so they follow the toolbar
+            // height (which follows the keyboard height setting); nothing is a fixed pixel size.
             IBEAM -> {
-                line(0f, -0.9f, 0f, 0.9f); line(-0.3f, -0.9f, 0.3f, -0.9f); line(-0.3f, 0.9f, 0.3f, 0.9f)
+                line(0f, -0.9f, 0f, 0.9f); line(-0.38f, -0.9f, 0.38f, -0.9f); line(-0.38f, 0.9f, 0.38f, 0.9f)
                 fill()
-                poly(true, -0.95f, 0f, -0.5f, -0.4f, -0.5f, 0.4f)
-                poly(true, 0.95f, 0f, 0.5f, -0.4f, 0.5f, 0.4f)
+                poly(true, -1.1f, 0f, -0.6f, -0.45f, -0.6f, 0.45f)
+                poly(true, 1.1f, 0f, 0.6f, -0.45f, 0.6f, 0.45f)
             }
             KBD -> kbd(c, cx, cy, 2f * s / KBD_W, color)   // here (not in an IconView) the icon is 2 units wide like the others
+            // [R14]: wider board; the three text lines sit exactly in the middle of the free space between the clip and the bottom edge
             CLIP -> {
-                rect(-0.85f, -0.7f, 0.85f, 0.9f, 0.15f)
+                rect(-1.0f, -0.7f, 1.0f, 0.9f, 0.16f)
                 fill()
-                rect(-0.45f, -0.9f, 0.45f, -0.5f, 0.12f)
+                rect(-0.5f, -0.9f, 0.5f, -0.5f, 0.12f)
                 stroke()
-                line(-0.5f, -0.05f, 0.5f, -0.05f); line(-0.5f, 0.3f, 0.5f, 0.3f); line(-0.5f, 0.65f, 0.15f, 0.65f)
+                line(-0.6f, -0.1f, 0.6f, -0.1f); line(-0.6f, 0.2f, 0.6f, 0.2f); line(-0.6f, 0.5f, 0.2f, 0.5f)
             }
             MIC -> {
                 fill()

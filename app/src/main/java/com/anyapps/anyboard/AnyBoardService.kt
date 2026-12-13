@@ -996,6 +996,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }
             true
         }
+        // if the plate is replaced while a finger is still down, no UP / CANCEL arrives: stop the repeat when the view goes
+        v.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(x: View) {}
+            override fun onViewDetachedFromWindow(x: View) { rh.removeCallbacks(r) }
+        })
     }
 
     /**
@@ -1015,6 +1020,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }
             true
         }
+        f.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {   // same guard as in rep()
+            override fun onViewAttachedToWindow(x: View) {}
+            override fun onViewDetachedFromWindow(x: View) { rh.removeCallbacks(r) }
+        })
         return f
     }
 
@@ -1260,32 +1269,39 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val cp = textTile("Copy", pal.special, pal.specialFg); cp.setOnClickListener { doCopy(false) }
         val ps = textTile("Paste", pal.special, pal.specialFg); ps.setOnClickListener { doPaste() }
         val sa = textTile("Select all", pal.special, pal.specialFg); sa.setOnClickListener { selectAll() }
+        sa.textSize = 12f          // "Select all" is the longest label: one line, a little smaller, so it never wraps or runs off its key
+        sa.setSingleLine()
         val bk = iconOnly(Icons.DEL, pal.special, pal.specialFg); rep(bk) { onDelete() }
-        // right column, top to bottom: Backspace, Cut, Copy, Paste, Select all. Their backgrounds are 4/5 of the cell; the touch area stays full.
+
+        // OWNER REQUIREMENT [R11] (README, "Protected requirements"): the right-hand side of the Select plate is TWO columns of
+        // buttons beside the joystick, always, never one column and never a wrapped second one:
+        //   joystick | column A: Backspace (top), empty, Select all (bottom) | column B: Cut, Copy, Paste
+        // Column A sits right next to column B (not at the far left). Both columns have three rows, so every button is a third of
+        // the plate high and Backspace / Select all line up with Cut / Paste. Their backgrounds are 4/5 of the cell; the touch
+        // area stays full.
         fun shrink(v: View, c: Int): View { v.background = FracBg(c, 12f * dm.density, 0.1f, 0.1f); return v }
-        val items = listOf(bk, cut, cp, ps, sa).map { shrink(it, pal.special) }
-        val bodyH = body?.layoutParams?.height ?: bodyHeight()
-        val cramped = bodyH / 5 < dp(38)        // too tight for one column: two columns of equal buttons
-        val cols = LinearLayout(this)
-        cols.orientation = LinearLayout.HORIZONTAL
-        val per = if (cramped) 3 else 5
-        for (c in 0 until (items.size + per - 1) / per) {
+        fun column(top: View?, mid: View?, bottom: View?): LinearLayout {
             val colV = LinearLayout(this)
             colV.orientation = LinearLayout.VERTICAL
-            for (r in 0 until per) colV.addView(items.getOrNull(c * per + r) ?: View(this), mgn(ll(-1, 0, 1f), 2))
-            cols.addView(colV, ll(0, -1, 1f))
+            for (v in listOf(top, mid, bottom)) colV.addView(if (v != null) shrink(v, pal.special) else View(this), mgn(ll(-1, 0, 1f), 2))
+            return colV
         }
-        // the whole joystick is 4/5 of its old size, centred in its place
+        val colA = column(bk, null, sa)
+        val colB = column(cut, cp, ps)
+
+        // the joystick is 4/5 of its old height and 9/10 of its width, centred in its place: it gave up a little width so that
+        // the two button columns are not squeezed too narrow
         val padBox = LinearLayout(this)
         padBox.orientation = LinearLayout.HORIZONTAL
-        padBox.addView(View(this), ll(0, -1, 0.1f)); padBox.addView(pad, ll(0, -1, 0.8f)); padBox.addView(View(this), ll(0, -1, 0.1f))
+        padBox.addView(View(this), ll(0, -1, 0.05f)); padBox.addView(pad, ll(0, -1, 0.9f)); padBox.addView(View(this), ll(0, -1, 0.05f))
         val joy = LinearLayout(this)
         joy.orientation = LinearLayout.VERTICAL
         joy.addView(View(this), ll(-1, 0, 0.1f)); joy.addView(padBox, ll(-1, 0, 0.8f)); joy.addView(View(this), ll(-1, 0, 0.1f))
         main.addView(joy, ll(0, -1, 3f))
-        val colLp = ll(0, -1, if (cramped) 2.4f else 1.5f)
-        colLp.leftMargin = dp(8)
-        main.addView(cols, colLp)
+        val lpA = ll(0, -1, 1.15f)
+        lpA.leftMargin = dp(6)
+        main.addView(colA, lpA)
+        main.addView(colB, ll(0, -1, 1.15f))
         return main
     }
 
@@ -1420,17 +1436,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     /**
-     * OWNER REQUIREMENT [R7] (see README, "Protected requirements"): unpinning a pinned TEXT puts it back on the clipboard list
-     * as if it had just been copied: a new timestamp, so it sits at the top and stays for the normal 6 hours ([sixHours])
-     * instead of being dropped at once because its old time-stamp is long past. A pinned PICTURE is only a link, so
-     * unpinning it just removes it. Returns the new clip (null for a picture). A text that is not pinned is left alone.
+     * OWNER REQUIREMENT [R7] (README, "Protected requirements"): unpinning ANY pinned item (text or picture) puts it back on
+     * the clipboard as if it had just been copied: a new timestamp, so it sits at the top and stays for the normal 6 hours
+     * ([sixHours]) instead of being dropped at once because its old time-stamp is long past. After those 6 hours it is forgotten
+     * like every other copy. A picture stays in the picture tray (still linked by its file path) for the same 6 hours.
+     * Returns the new clip. An item that is not pinned is left alone.
      */
     private fun unpinClip(c: Clip): Clip? {
-        if (c.kind == 1) { clips.remove(c); return null }
         if (!c.pin) return c
         val nt = Store.normText(c.data)
-        clips.removeAll { it === c || (it.kind == 0 && Store.normText(it.data) == nt) }
-        val fresh = Clip(System.currentTimeMillis(), false, 0, c.data)
+        clips.removeAll { it === c || (it.kind == c.kind && (if (c.kind == 0) Store.normText(it.data) == nt else it.data == c.data)) }
+        val fresh = Clip(System.currentTimeMillis(), false, c.kind, c.data)
         clips.add(0, fresh)
         while (clips.count { !it.pin } > 40) {
             val last = clips.lastOrNull { !it.pin && it !== fresh } ?: break
@@ -1645,7 +1661,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun paintClip(c: Clip) {
         val v = clipViews[c] ?: return
         val on = c in clipSel
-        if (c.kind == 1) { v.background = rr(if (on) pal.hi else pal.accent, 10f); return }
+        if (c.kind == 1) { v.background = rr(if (on) pal.hi else if (c.pin) pal.accent else pal.key, 10f); return }
         v.background = rr(if (on) pal.hi else pal.key)
         (v.tag as? TextView)?.setTextColor(if (on) onColor(pal.hi) else pal.text)
     }
@@ -1753,29 +1769,35 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // c != null -> pinned image (src = file path); c == null -> live screenshot (src = uri)
+    /**
+     * A cell of the picture tray. [c] is a clip we keep (a PINNED picture, or an UNPINNED one that is still inside its 6 hours),
+     * null = a live screenshot from the gallery. Pictures of a clip are linked by file path (isFile), screenshots by uri.
+     */
     private fun thumbCell(c: Clip?, src: String): View {
-        val pinned = c != null
+        val pinned = c?.pin == true
         val f = FrameLayout(this)
         f.background = rr(if (pinned) pal.accent else pal.key, 10f)
         val iv = ImageView(this)
         iv.scaleType = ImageView.ScaleType.CENTER_CROP
         iv.setPadding(dp(2), dp(2), dp(2), dp(2))
-        f.tag = Pair(src, pinned)   // decoded later, only if the cell is on screen (loadVisibleThumbs)
+        f.tag = Pair(src, c != null)   // (source, isFile): decoded later, only if the cell is on screen (loadVisibleThumbs)
         f.addView(iv, FrameLayout.LayoutParams(-1, -1))
         if (c != null) {
-            // OWNER REQUIREMENT [R6]: a pinned picture always shows the pin badge (round chip, top-right corner).
-            val pin = IconView(this, Icons.PIN_ON, pal.accent, pal.pop, 0.38f)
-            val pl = FrameLayout.LayoutParams(dp(30), dp(30))
-            pl.gravity = Gravity.TOP or Gravity.END
-            f.addView(pin, pl)
+            // OWNER REQUIREMENT [R6] + [R12]: a PINNED picture always shows the pin badge (small round chip, top-right corner).
+            if (pinned) {
+                val pin = IconView(this, Icons.PIN_ON, pal.accent, pal.pop, 0.38f)
+                val pl = FrameLayout.LayoutParams(dp(20), dp(20))
+                pl.gravity = Gravity.TOP or Gravity.END
+                f.addView(pin, pl)
+            }
             clipViews[c] = f
             paintClip(c)
         }
-        val paste = { insertImage(src, pinned) }   // stays on the clipboard plate: paste as often as you like
+        val paste = { insertImage(src, c != null) }   // stays on the clipboard plate: paste as often as you like
         f.setOnClickListener { if (clipSelMode && c != null) toggleSel(c) else if (!clipSelMode) paste() }
         f.setOnLongClickListener {
             if (!clipSelMode) itemMenu(f, pinned, onPaste = { paste() }, onPin = {
-                if (c != null) { deleteClip(c); renderBody() } else pinShot(src)
+                if (c != null) { if (c.pin) unpinClip(c) else c.pin = true; saveClips(); renderBody() } else pinShot(src)
             }, onDelete = {
                 if (c != null) deleteClip(c) else hiddenShots.add(src)
                 renderBody()
@@ -1793,15 +1815,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         tv.maxHeight = (body?.layoutParams?.height ?: bodyHeight()) * 2 / 3
         tv.textSize = 13f
         tv.setTextColor(pal.text)
-        tv.setPadding(dp(6), dp(4), if (c.pin) dp(22) else dp(4), dp(4))   // room for the pin badge
-        tv.minWidth = dp(40)
-        f.addView(tv, FrameLayout.LayoutParams(-2, -2))   // the card is as wide as its text (up to its column), so short items stay small
+        tv.setPadding(dp(6), dp(4), if (c.pin) dp(18) else dp(6), dp(4))   // room for the small pin badge
+        // OWNER REQUIREMENT [R12] (README): every card fills its WHOLE column (half the plate), whether the text is one word or a
+        // long paragraph. Do not go back to "as wide as its text". The height still follows the text.
+        f.addView(tv, FrameLayout.LayoutParams(-1, -2))
         // OWNER REQUIREMENT [R6]: a pinned text always shows the pin badge in its top-right corner. It is an overlay on purpose:
         // when it sat beside the text, a long text pushed it out of the card and it vanished.
         if (c.pin) {
-            val pl = FrameLayout.LayoutParams(dp(22), dp(22))
+            val pl = FrameLayout.LayoutParams(dp(14), dp(14))   // [R12] the badge is small: about 2/3 of the first version
             pl.gravity = Gravity.TOP or Gravity.END
-            f.addView(IconView(this, Icons.PIN_ON, pal.accent, 0, 0.4f), pl)
+            pl.setMargins(0, dp(2), dp(2), 0)
+            f.addView(IconView(this, Icons.PIN_ON, pal.accent, 0, 0.42f), pl)
         }
         f.tag = tv
         clipViews[c] = f
@@ -1851,7 +1875,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         act("All") { clipSel.clear(); clipSel.addAll(all); renderBody() }
         act("Pin") { clipSel.forEach { it.pin = true }; saveClips(); renderBody() }
         act("Unpin") {
-            val fresh = clipSel.toList().mapNotNull { unpinClip(it) }   // texts come back as new clipboard entries, pictures just go
+            val fresh = clipSel.toList().mapNotNull { unpinClip(it) }   // [R7] every unpinned item comes back as a fresh copy
             clipSel.clear(); clipSel.addAll(fresh)
             saveClips(); renderBody()
         }
@@ -1874,9 +1898,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val texts = clips.filter { it.kind == 0 }.sortedByDescending { it.ts }
         if (clipSelMode) col.addView(clipBar(texts), ll(-1, dp(34)))   // no Clear button: wiping everything in one tap is too risky
 
-        // ---- image tray: pinned pictures first, then up to 10 of the latest screenshots. The tray appears at once with the
-        // pinned ones; the screenshots are looked up on a background thread and added when ready (never blocks typing).
-        val pinnedImgs = clips.filter { it.kind == 1 }.sortedByDescending { it.ts }   // newest first, also right after a restore
+        // ---- image tray: pinned pictures first, then unpinned ones that are still inside their 6 hours, then up to 10 of the latest
+        // screenshots. OWNER REQUIREMENT [R13] (README): screenshots show only for the SAME 6 hours as copied text; nothing older
+        // is listed here (pinned pictures stay until unpinned). The tray appears at once with what we keep; the screenshots are
+        // looked up on a background thread and added when ready (never blocks typing).
+        val pinnedImgs = clips.filter { it.kind == 1 }.sortedWith(compareByDescending<Clip> { it.pin }.thenByDescending { it.ts })
         val pinnedPaths = pinnedImgs.map { it.data }.toSet()
         val hs = HorizontalScrollView(this)
         hs.isHorizontalScrollBarEnabled = false
@@ -1896,7 +1922,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 15000L) {
             liveBusy = true
             Thread {
-                val found = try { recentShots(1440, 10) } catch (t: Throwable) { emptyList() }
+                val found = try { recentShots((sixHours() / 60000L).toInt(), 10) } catch (t: Throwable) { emptyList() }   // [R13] same 6 hours as text
                 // the file path of each picture, to hide a screenshot that is already pinned
                 val paths = HashMap<String, String>()
                 found.forEach { u -> pathOf(u)?.let { paths[u] = it } }
@@ -1934,7 +1960,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
         // Two columns. Every card goes under whichever column is shorter right now, so a small card never leaves a gap
         // next to a tall one (the next cards slide up). Newest first: it fills left, right, left, right...
-        // Each card is as wide as its own text; the height follows the text (see estCardH).
+        // Each card fills its whole column [R12]; the height follows the text (see estCardH).
         val colA = LinearLayout(this)
         val colB = LinearLayout(this)
         colA.orientation = LinearLayout.VERTICAL
@@ -1944,8 +1970,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val colW = (panelW() - dp(16)) / 2
         for (t in texts) {
             val h = estCardH(t, colW)
-            if (hA <= hB) { colA.addView(card(t), mgn(ll(-2, -2), 3)); hA += h + dp(6) }
-            else { colB.addView(card(t), mgn(ll(-2, -2), 3)); hB += h + dp(6) }
+            if (hA <= hB) { colA.addView(card(t), mgn(ll(-1, -2), 3)); hA += h + dp(6) }
+            else { colB.addView(card(t), mgn(ll(-1, -2), 3)); hB += h + dp(6) }
         }
         val cols = LinearLayout(this)
         cols.orientation = LinearLayout.HORIZONTAL
