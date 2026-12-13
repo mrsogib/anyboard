@@ -62,6 +62,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
         fun onAction(k: Key)
         fun onDelete()
         fun onCursor(dir: Int, select: Boolean)
+        // Called when a Space press ends or a new Space press starts, so the service can forget the drag of the last one.
+        fun onCursorEnd() {}
         fun onSpaceHold()
         fun onShiftHold()
         fun onSwipe(seq: String)
@@ -327,6 +329,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
         buzz()
         val l = ltr(k)
         if (l != null) path.append(l)
+        // A new Space press always ends the previous slide first (its anchor must not leak into this press).
+        if (k.type == T_SPACE) listener?.onCursorEnd()
         if (k.type == T_SPACE) dblDrag = SystemClock.uptimeMillis() - lastSpaceUp < 320
         if (k.type == T_DEL) {
             listener?.onDelete()
@@ -423,7 +427,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
                     T_SPACE -> if (!spaceSwiped) {
                         lastSpaceUp = SystemClock.uptimeMillis()
                         listener?.onKey(k, " ")
-                    }
+                    } else listener?.onCursorEnd()   // the slide is over: the next double tap starts a new drag
                     T_CHAR -> if (swiping && swipeOn && path.length >= 3) listener?.onSwipe(path.toString())
                     else {
                         val kk = if (pressed in keys.indices) keys[pressed] else k

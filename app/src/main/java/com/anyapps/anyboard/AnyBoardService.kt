@@ -37,6 +37,7 @@ import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputContentInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -76,6 +77,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private val clips = ArrayList<Clip>()
     private var viewMode = 0 // 0 keys, 1 clipboard, 2 menu, 3 text editing, 4 resize, 5 voice, 7 emoji
     private var selMode = false
+    // Double-tap slide on Space: the fixed end (anchor) of the selection being dragged, -1 when no drag is running.
+    private var dragAnchor = -1
+    // true right after a plain space was typed; a double-tap slide may take that space back (see undoFirstSpace).
+    // Any other key clears it, so the undo can only ever remove the space that the first tap typed.
+    private var spaceUndoable = false
     private var selAnchor = -1
     private var selA = 0
     private var selB = 0
@@ -225,11 +231,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         selA = newSelStart
         selB = newSelEnd
-        if (extendFrom >= 0 && newSelStart == newSelEnd && newSelStart != extendBase) {   // the caret key has moved: stretch the selection
-            val a = extendFrom
-            extendFrom = -1
-            currentInputConnection?.setSelection(a, newSelStart)
-        }
+        // OLD (commented out, not deleted): stretched the selection after a caret key. Select-plate Up/Down/Home/End now send
+        // Shift + key instead (see moveByKey), so nothing sets extendFrom any more. Kept until the new version is confirmed.
+        // if (extendFrom >= 0 && newSelStart == newSelEnd && newSelStart != extendBase) {
+        //     val a = extendFrom
+        //     extendFrom = -1
+        //     currentInputConnection?.setSelection(a, newSelStart)
+        // }
         if (buf.isNotEmpty()) {
             if (candidatesStart == -1 || newSelStart != candidatesEnd) { buf.setLength(0); refreshSugg() }
             return
@@ -555,9 +563,15 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return s
     }
 
-    /** The word being typed (Avro: the converted letters still in the buffer). */
-    private fun curWord(): String =
-        if (mode == Layouts.AVRO) (if (buf.isEmpty()) "" else Avro.convert(buf.toString())) else wordBefore()
+    /**
+     * The word the suggestions are about. OWNER REQUIREMENT [R17] (README, "Protected requirements"): when the cursor is
+     * INSIDE a word, the whole word counts (letters left of the cursor + the letters right of it), like Gboard, so the bar
+     * never judges a half word. The cursor must be after at least one letter of the word (Avro: of the typed letters).
+     */
+    private fun curWord(): String {
+        val left = if (mode == Layouts.AVRO) (if (buf.isEmpty()) "" else Avro.convert(buf.toString())) else wordBefore()
+        return if (left.isEmpty()) "" else left + wordAfter()
+    }
 
     /** Up to 10 more matches for the arrow list. Empty when there is nothing to show. */
     private fun moreWords(): List<String> {
@@ -1117,26 +1131,151 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return if (n == java.text.BreakIterator.DONE) 1 else n
     }
 
-    private fun moveBy(dir: Int, select: Boolean) {
+    // Plain cursor move (no selection): one grapheme per call, collapsing any selection to the edge in [dir].
+    // Selection is no longer done here: Select plate arrows use extendBy / plateStep, the Space double-tap slide uses spaceDragStep.
+    // OLD select-capable version (commented out, not deleted): it reset its anchor after 600 ms, collapsed the selection on every
+    // step, and read stale selA / selB, which caused the blink and the wrong-way selection. Kept for reference until you confirm.
+    // private fun moveBy(dir: Int, select: Boolean) {
+    //     val ic = currentInputConnection ?: return
+    //     try {
+    //         val now = SystemClock.uptimeMillis()
+    //         if (now - curAt > 600L) {   // a new swipe starts from the real caret
+    //             if (select) { curAnchor = selA; curPos = selB }
+    //             else {
+    //                 val had = selA != selB
+    //                 curPos = if (dir < 0) minOf(selA, selB) else maxOf(selA, selB)
+    //                 curAnchor = curPos
+    //                 if (had) { ic.setSelection(curPos, curPos); curAt = now; return }
+    //             }
+    //         }
+    //         curAt = now
+    //         if (select) ic.setSelection(curPos, curPos)   // collapse so the text window is read at the right place
+    //         val step = graphemeStep(ic, dir)
+    //         if (step == 0) { if (select) ic.setSelection(curAnchor, curPos); return }
+    //         curPos = maxOf(0, curPos + dir * step)
+    //         if (select) ic.setSelection(curAnchor, curPos) else { curAnchor = curPos; ic.setSelection(curPos, curPos) }
+    //     } catch (e: Exception) { Log.w("AnyBoard", "moveBy failed", e) }
+    // }
+    private fun moveBy(dir: Int) {
         val ic = currentInputConnection ?: return
         try {
             val now = SystemClock.uptimeMillis()
             if (now - curAt > 600L) {   // a new swipe starts from the real caret
-                if (select) { curAnchor = selA; curPos = selB }
-                else {
-                    val had = selA != selB
-                    curPos = if (dir < 0) minOf(selA, selB) else maxOf(selA, selB)
-                    curAnchor = curPos
-                    if (had) { ic.setSelection(curPos, curPos); curAt = now; return }
-                }
+                val had = selA != selB
+                curPos = if (dir < 0) minOf(selA, selB) else maxOf(selA, selB)
+                curAnchor = curPos
+                if (had) { ic.setSelection(curPos, curPos); curAt = now; return }
             }
             curAt = now
-            if (select) ic.setSelection(curPos, curPos)   // collapse so the text window is read at the right place
             val step = graphemeStep(ic, dir)
-            if (step == 0) { if (select) ic.setSelection(curAnchor, curPos); return }
+            if (step == 0) return
             curPos = maxOf(0, curPos + dir * step)
-            if (select) ic.setSelection(curAnchor, curPos) else { curAnchor = curPos; ic.setSelection(curPos, curPos) }
+            curAnchor = curPos
+            ic.setSelection(curPos, curPos)
         } catch (e: Exception) { Log.w("AnyBoard", "moveBy failed", e) }
+    }
+
+    // ---- Select plate and double-tap slide: one-call selection changes -------------------------------------------------
+    // WHY (the flicker and the dead first press): the old code collapsed the selection and then re-selected it on every
+    // press, and it took its anchor / caret from onUpdateSelection callbacks, which can arrive after the next press.
+    // Now every press reads the editor's live selection once (getExtractedText is answered in order with the editor's own
+    // state), moves the moving end by one character, and sends ONE setSelection(anchor, end). No collapse = no blink.
+
+    /** The editor's selection, read from the editor itself. [base] is the document offset of [text]. s <= e. */
+    private class SelSnap(val base: Int, val text: String, val s: Int, val e: Int)
+
+    private fun readSel(ic: InputConnection): SelSnap? {
+        val et = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return null
+        val t = et.text?.toString() ?: return null
+        if (et.selectionStart < 0 || et.selectionEnd < 0) return null   // the editor does not say where the selection is
+        val a = et.startOffset + et.selectionStart
+        val b = et.startOffset + et.selectionEnd
+        return SelSnap(et.startOffset, t, minOf(a, b), maxOf(a, b))
+    }
+
+    /** The fixed end of the selection: the anchor we kept if it is still one of its ends, else the start. */
+    private fun anchorFor(sel: SelSnap, anchor0: Int): Int = when {
+        sel.s == sel.e -> sel.s                    // collapsed: the caret is the anchor
+        anchor0 == sel.s || anchor0 == sel.e -> anchor0
+        else -> sel.s                              // the selection was changed by something else: start over from its start
+    }
+
+    /** Number of chars of the one visible character before (dir < 0) or after (dir > 0) index [i] of [text]. 0 at the edge. */
+    private fun graphemeAt(text: String, i: Int, dir: Int): Int {
+        if (i < 0 || i > text.length) return 0
+        val bi = java.text.BreakIterator.getCharacterInstance()
+        bi.setText(text)
+        if (dir < 0) {
+            if (i == 0) return 0
+            val p = bi.preceding(i)
+            return if (p == java.text.BreakIterator.DONE) 1 else i - p
+        }
+        if (i == text.length) return 0
+        val n = bi.following(i)
+        return if (n == java.text.BreakIterator.DONE) 1 else n - i
+    }
+
+    /**
+     * Moves the MOVING END of the selection one character in [dir], keeping [anchor0] fixed. Going back past the anchor
+     * shrinks the selection and going further selects the other side (the selection is always anchor..moving end).
+     * Returns the anchor used, so the caller can keep it for the next step.
+     */
+    private fun extendBy(ic: InputConnection, dir: Int, anchor0: Int): Int {
+        val sel = readSel(ic) ?: return anchor0
+        val anchor = anchorFor(sel, anchor0)
+        val pos = if (sel.s == sel.e) sel.s else if (anchor == sel.s) sel.e else sel.s
+        val n = graphemeAt(sel.text, pos - sel.base, dir)
+        if (n > 0) ic.setSelection(anchor, maxOf(0, pos + dir * n))   // ONE call: anchor first, new end second
+        return anchor
+    }
+
+    /** Select plate arrow Left / Right while Select is on. */
+    private fun plateStep(dir: Int) {
+        val ic = currentInputConnection ?: return
+        selAnchor = extendBy(ic, dir, selAnchor)
+    }
+
+    /**
+     * The first step of a double-tap slide on Space. The first tap of the double tap typed a space; the slide takes it back
+     * (the user meant to select, not to type a space), then the selection starts at the caret.
+     * Only that one space is removed, and only if the character before the caret really is a space.
+     */
+    private fun undoFirstSpace(ic: InputConnection) {
+        if (!spaceUndoable) return
+        spaceUndoable = false
+        if (ic.getTextBeforeCursor(1, 0)?.toString() == " ") ic.deleteSurroundingText(1, 0)
+    }
+
+    /** Space double-tap slide: one step of a drag. [dragAnchor] stays fixed until the Space press ends (onCursorEnd). */
+    private fun spaceDragStep(dir: Int) {
+        val ic = currentInputConnection ?: return
+        if (dragAnchor < 0) {          // first step of this slide
+            undoFirstSpace(ic)
+            dragAnchor = readSel(ic)?.s ?: return
+        }
+        dragAnchor = extendBy(ic, dir, dragAnchor)   // select AND unselect: going back toward the anchor shrinks it
+    }
+
+    /**
+     * Touch overlap for Backspace (top) and Select all (bottom) in the Select plate (R11 layout is unchanged).
+     * The empty slot between them (the gap) passes its touches on: the upper half goes to Backspace, the lower half to Select
+     * all, so each button's touch area reaches halfway into the gap. Nothing is drawn in the gap; the buttons look the same.
+     * Backspace is a repeat button (rep), so its touch is forwarded as a real touch event. Select all only needs a tap.
+     */
+    private fun overlapTouch(gap: View, top: View, bottom: View) {
+        var toTop = false
+        gap.setOnTouchListener { _, e ->
+            val a = e.actionMasked
+            if (a == MotionEvent.ACTION_DOWN) toTop = e.y < gap.height / 2f
+            if (toTop) {
+                val ev = MotionEvent.obtain(e)
+                ev.offsetLocation((gap.left - top.left).toFloat(), (gap.top - top.top).toFloat())
+                top.dispatchTouchEvent(ev)
+                ev.recycle()
+            } else if (a == MotionEvent.ACTION_UP) bottom.performClick()
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) toTop = false
+            true
+        }
     }
 
     // A key that moves the caret by the editor's own rules (Up, Down, Home, End). When selecting, the caret is put at the
@@ -1148,14 +1287,23 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun moveByKey(code: Int, select: Boolean) {
         val ic = currentInputConnection ?: return
+        // Selecting: Shift + the key. The editor extends its own selection from its anchor, so there is no collapse (no blink)
+        // and the editor's own line wrapping is used. Works for Up / Down / Home / End.
         if (select) {
-            val anchor = if (selAnchor >= 0) selAnchor else minOf(selA, selB)
-            val ext = if (selA == anchor) selB else selA
-            extendFrom = anchor
-            extendBase = ext
-            ic.setSelection(ext, ext)
-            rh.postDelayed({ extendFrom = -1 }, 500)
-        } else if (selA != selB) {
+            sendKey(code, KeyEvent.META_SHIFT_ON)
+            return
+        }
+        // OLD (commented out, not deleted): collapsed the caret to the moving end, sent the key, then stretched the selection
+        // from the anchor in onUpdateSelection. It blinked, and it depended on a late callback, so the first press could be lost.
+        // if (select) {
+        //     val anchor = if (selAnchor >= 0) selAnchor else minOf(selA, selB)
+        //     val ext = if (selA == anchor) selB else selA
+        //     extendFrom = anchor
+        //     extendBase = ext
+        //     ic.setSelection(ext, ext)
+        //     rh.postDelayed({ extendFrom = -1 }, 500)
+        // } else
+        if (selA != selB) {
             val p = if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_MOVE_HOME) minOf(selA, selB) else maxOf(selA, selB)
             ic.setSelection(p, p)
         }
@@ -1182,7 +1330,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             val nearEdge = if (dir < 0) !before.contains('\n') && before.length < 28 else !after.contains('\n') && after.length < 28
             if (!isMulti() || nearEdge) {
                 val target = if (dir < 0) 0 else docEnd()
-                val anchor = if (selAnchor >= 0) selAnchor else minOf(selA, selB)
+                // the anchor comes from the editor's live selection (see anchorFor); the old read of selA / selB could be stale
+                val anchor = readSel(ic)?.let { anchorFor(it, selAnchor) } ?: minOf(selA, selB)
+                selAnchor = anchor
                 ic.setSelection(if (select) anchor else target, target)
                 return
             }
@@ -1244,8 +1394,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         main.setPadding(dp(14), dp(3), dp(14), dp(3))
 
         fun round(v: View, c: Int = pal.key): View { v.background = rr(c, 28f); return v }
-        val left = round(arrowTile(Icons.LEFT, { moveBy(-1, selMode) }) { lineJump(false) })
-        val right = round(arrowTile(Icons.RIGHT, { moveBy(1, selMode) }) { lineJump(true) })
+        // Left / Right: while Select is on, plateStep (one setSelection, no blink, works from an empty selection too).
+        // Without Select, moveBy as before. (OLD: moveBy(-1, selMode) / moveBy(1, selMode), whose select path collapsed
+        // the selection and read stale callbacks; it is no longer called with select = true.)
+        val left = round(arrowTile(Icons.LEFT, { if (selMode) plateStep(-1) else moveBy(-1) }) { lineJump(false) })
+        val right = round(arrowTile(Icons.RIGHT, { if (selMode) plateStep(1) else moveBy(1) }) { lineJump(true) })
         val up = round(arrowTile(Icons.UP, { moveLine(-1, selMode) }) { moveTo(0) })
         val down = round(arrowTile(Icons.DOWN, { moveLine(1, selMode) }) { moveTo(docEnd()) })
         val sel = textTile("Select", if (selMode) pal.accent else pal.key, if (selMode) onColor(pal.accent) else pal.text)
@@ -1279,7 +1432,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // Column A sits right next to column B (not at the far left). Both columns have three rows, so every button is a third of
         // the plate high and Backspace / Select all line up with Cut / Paste. Their backgrounds are 4/5 of the cell; the touch
         // area stays full.
-        fun shrink(v: View, c: Int): View { v.background = FracBg(c, 12f * dm.density, 0.1f, 0.1f); return v }
+        // Button shape: 0.9 of the cell wide (was 0.8) and 0.7 high (was 0.8). All five buttons use this same shape.
+        fun shrink(v: View, c: Int): View { v.background = FracBg(c, 12f * dm.density, 0.05f, 0.15f); return v }
         fun column(top: View?, mid: View?, bottom: View?): LinearLayout {
             val colV = LinearLayout(this)
             colV.orientation = LinearLayout.VERTICAL
@@ -1287,6 +1441,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             return colV
         }
         val colA = column(bk, null, sa)
+        overlapTouch(colA.getChildAt(1), bk, sa)   // the empty gap between them also reaches the nearer button (touch only)
         val colB = column(cut, cp, ps)
 
         // the joystick is 4/5 of its old height and 9/10 of its width, centred in its place: it gave up a little width so that
@@ -1301,7 +1456,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val lpA = ll(0, -1, 1.15f)
         lpA.leftMargin = dp(6)
         main.addView(colA, lpA)
-        main.addView(colB, ll(0, -1, 1.15f))
+        // colB gets the same 6 dp margin on its right as colA has on its left, so both columns are exactly the same width.
+        val lpB = ll(0, -1, 1.15f)
+        lpB.rightMargin = dp(6)
+        main.addView(colB, lpB)
         return main
     }
 
@@ -2007,6 +2165,20 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return b.substring(i)
     }
 
+    /** The letters of the same word that stand RIGHT of the cursor ("" at the end of a word, or while text is selected). */
+    private fun wordAfter(): String {
+        if (selA != selB) return ""   // a selection is not a word being typed
+        val a = currentInputConnection?.getTextAfterCursor(40, 0)?.toString() ?: return ""
+        var i = 0
+        while (i < a.length && isWordChar(a[i])) i++
+        return a.substring(0, i)
+    }
+
+    /** After a picked word went in: a space follows it only at the very end of the text (never a second space, never before a "." ","). */
+    private fun spaceIfAtEnd(ic: InputConnection) {
+        if (ic.getTextAfterCursor(1, 0)?.toString().isNullOrEmpty()) ic.commitText(" ", 1)
+    }
+
     private fun flushAvro() {
         if (buf.isEmpty()) return
         val w = Avro.convert(buf.toString())
@@ -2022,6 +2194,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onKey(k: Key, text: String) {
+        if (k.type != T_SPACE) spaceUndoable = false
         swipeBest = null
         if (k.type == T_SPACE) {
             typeSpace()
@@ -2029,6 +2202,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onAlt(text: String) {
+        spaceUndoable = false
         swipeBest = null
         typeText(text)
     }
@@ -2091,6 +2265,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun typeSpace() {
         val ic = currentInputConnection ?: return
+        spaceUndoable = false
         // Two spaces in a row after a word = ". " (like most keyboards). Not after punctuation or at the start of a line,
         // and never in password / e-mail / web-address fields.
         if (suggestOk && buf.isEmpty()) {
@@ -2125,6 +2300,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (fixed == null && suggestOk && orig.isNotEmpty()) dict.learn(orig, mode)
         afterType(true)
         if (fixed != null) { fixPending = true; fixOrig = orig; fixNew = fixed }
+        spaceUndoable = true   // a double-tap slide right now will take this space back (undoFirstSpace)
     }
 
     // Backspace straight after an auto-correction: back to the word as it was typed
@@ -2145,6 +2321,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onAction(k: Key) {
+        spaceUndoable = false
         swipeBest = null
         when (k.type) {
             T_SHIFT -> { tapState = if (tapState != 0) 0 else if (upper()) 2 else 1; syncShift() }
@@ -2169,6 +2346,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onDelete() {
+        spaceUndoable = false
         swipeBest = null
         val ic = currentInputConnection ?: return
         if (undoFix()) return
@@ -2190,13 +2368,23 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // space swipe moves the cursor; double-tap then drag selects. It never selects on its own.
+    // OLD (commented out, not deleted): the drag used moveBy(dir, select), which kept its own 600 ms anchor reset. A pause longer
+    // than that reset the anchor to the current selection's start, so pulling back past it selected the wrong way round.
+    // override fun onCursor(dir: Int, select: Boolean) {
+    //     flushAvro()
+    //     moveBy(dir, select)
+    //     refreshSugg()
+    // }
     override fun onCursor(dir: Int, select: Boolean) {
         flushAvro()
-        moveBy(dir, select)
+        if (select) spaceDragStep(dir) else moveBy(dir)   // double-tap slide: select / unselect; plain slide: move
         refreshSugg()
     }
 
+    override fun onCursorEnd() { dragAnchor = -1 }
+
     override fun onSwipe(seq: String) {
+        spaceUndoable = false
         val ic = currentInputConnection ?: return
         val c = dict.swipe(seq.lowercase())
         if (c.isEmpty()) return
@@ -2245,12 +2433,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             val lit = buf.toString()
             typed = if (s == lit) "" else Avro.convert(lit)   // the English letters as typed are never "learned"
             buf.setLength(0)
-            ic.commitText("$s ", 1)
+            val r = wordAfter()   // [R17] the rest of the word (right of the cursor) is replaced too, not left behind
+            ic.commitText(s, 1)
+            if (r.isNotEmpty()) ic.deleteSurroundingText(0, r.length)
+            spaceIfAtEnd(ic)
         } else {
             val w = wordBefore()
-            typed = w
-            if (w.isNotEmpty()) ic.deleteSurroundingText(w.length, 0)
-            ic.commitText("$s ", 1)
+            val r = wordAfter()   // [R17] the whole word is replaced; before, the right part stayed and got cut off by a space
+            typed = w + r
+            if (typed.isNotEmpty()) ic.deleteSurroundingText(w.length, r.length)
+            ic.commitText(s, 1)
+            spaceIfAtEnd(ic)
         }
         // a mistake or short form that was fixed from the suggestion bar goes into the learned-words file;
         // tapping the typed word itself (the left slot) tells the keyboard "this word is right": it is taught as  word = word
