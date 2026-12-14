@@ -67,7 +67,7 @@ Long-press Space for the language menu (English, Avro, Bijoy as enabled in Setti
 | `Dict.kt` | Built-in word lists plus ONE user file `anyboard_learned.txt` (`[English]` / `[Bangla]` sections; `typed = right`, a bare word = a correct word). Indexed lookups, auto-correct, learning |
 | `Avro.kt`, `KeyMap.kt`, `KeyMapActivity.kt` | Phonetic engine and the key map screen (R4) |
 | `Prefs.kt`, `SettingsActivity.kt`, `LearnedActivity.kt` | Settings and the learned-words editor |
-| `Store.kt`, `Backup.kt`, `PinProvider.kt` | Clipboard history, pinned items, backup file `AnyBoard/anyboard_pins.txt`, image sharing |
+| `Store.kt`, `Backup.kt`, `PinProvider.kt` | Clipboard history, pinned items, backup file `AnyApps/AnyBoard/anyboard_pins.txt` (learned words: `AnyApps/AnyBoard/anyboard_learned.txt`), image sharing |
 | `VoiceActivity.kt`, `PermActivity.kt` | Voice fallback, photo-permission prompt |
 | `assets/` | `en_words.txt`, `bn_words.txt`, `en_autocorrect.txt`, `bn_autocorrect.txt` (seed of the learned-words file) |
 
@@ -106,6 +106,15 @@ A header line, then one block per pinned item. Text: `>>> TEXT <time>` until the
 ## History
 
 - **Earlier sessions:** toolbar height, `°` `√` `_` on the plate, wide cross key, floating proportions, landscape bottom row, Select joystick fixes, larger dictionary, learned-words file, Avro key map, bars that scale with the keyboard, menu / toolbar polish, pins file fixes.
+- **14 Dec 2026 (suggestion picks, same `AnyBoard.zip`; version number left at 0.3):** the owner reported that tapping a suggested word sometimes pasted nothing in all three modes, and that Avro was much worse. All in `AnyBoardService.kt`, each place has a `CHANGE [14 Dec 2026 ...]` comment with WHAT / WHY / WHEN and the OLD code.
+  - *Taps that did nothing (all modes):* the suggestion bar was rebuilt whenever the suggestions changed, also between finger-down and finger-up, which removed the touched cell so no click came; and a press slightly longer than a tap fired the long-press "forget this word" and cancelled the click. *Fix:* the cell now picks on finger-up, the bar is not rebuilt while a finger is down on a cell (`suggDownAt` / `barDirty`), and the long-press forget on suggestions is removed (owner choice: no forgetting a learned word with one action; words can still be removed in "Edit learned words").
+  - *Avro:* (1) apps that do not report their composing region made `onUpdateSelection` wipe the typed letters on every key, so the next letter replaced the one before; now the letters are kept while the converted word still stands right before the caret. (2) when the letters are dropped on purpose the old composing text is finished first, so later letters do not overwrite a word that stands elsewhere. (3) picking a suggestion used `commitText` only, which replaces the word only if the editor still holds it as composing text; now the word is made plain text, removed explicitly and the choice typed in, in one batch (no doubled word, no lost tap).
+  - *English / Bijoy:* delete + commit + space now run as one batch after finishing any composing text, so an app's own composing region cannot undo part of it.
+  - *When:* every tap on a suggestion. *Not compiled or run here.*
+- **14 Dec 2026 (files folder, same `AnyBoard.zip`; version number left at 0.3):**
+  - *What:* the app's shared files (pins file `anyboard_pins.txt`, learned words `anyboard_learned.txt`) are now read and written in `<phone storage>/AnyApps/AnyBoard/`. Before: `<phone storage>/AnyBoard/`. The path is one constant, `Backup.SHARED_DIR`, used by `Backup.autoFile()` and `LearnedFile.shared()`; the Settings text shows the new place.
+  - *Why:* the owner moved the AnyBoard folder into a common folder `AnyApps` that holds the files of every app of the AnyApps family; the installed app must look where the files really are now.
+  - *When:* every time the pins file or the learned-words file is opened or saved. If a file is missing in the new place but still exists in the old `AnyBoard/` folder, it is copied over once (the old one is left alone). Files inside the app's private area (`clips.dat`, `seen_words.txt`) are unchanged.
 - **14 Dec 2026 (screenshots, same `AnyBoard_fixed_4` zip; version number left at 0.3):**
   - *What:* unpinned screenshots are remembered for 60 minutes only and at most 5 are shown (unpinned pictures already in the tray count toward the 5). R7 / R13 were changed to match. Copied text keeps 6 hours.
   - *Why:* the owner asked for a short, fresh screenshot tray, and screenshots were seen after their time was up.

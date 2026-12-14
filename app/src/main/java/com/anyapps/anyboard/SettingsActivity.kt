@@ -370,7 +370,7 @@ class SettingsActivity : Activity() {
         s4.text = if (granted(mediaPerm())) "✓ Screenshots allowed" else "Screenshots not allowed yet"
         val chosen = prefs.s("backup_uri", "").isNotEmpty()
         s5.text = when {
-            Backup.canAuto(this) -> "✓ File saved automatically at AnyBoard/anyboard_pins.txt" + (if (chosen) " and in the place you chose" else "")
+            Backup.canAuto(this) -> "✓ File saved automatically at AnyApps/AnyBoard/anyboard_pins.txt" + (if (chosen) " and in the place you chose" else "")
             chosen -> "✓ File saved in the place you chose. (Allow file access to also keep a copy in AnyBoard/)"
             else -> "Not safe from uninstall yet: allow file access, or choose a place."
         }

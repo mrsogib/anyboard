@@ -25,7 +25,19 @@ object Backup {
     private const val MARK = ">>> "
 
     /** Shared-storage copy (survives uninstall). Needs file access. */
-    fun autoFile(): File = File(Environment.getExternalStorageDirectory(), "AnyBoard/anyboard_pins.txt")
+    // CHANGE [14 Dec 2026, files folder] WHAT: the shared files now live in  <phone storage>/AnyApps/AnyBoard/  (OLD: <phone storage>/AnyBoard/).
+    // WHY:  the owner moved the AnyBoard folder into a common folder "AnyApps" that holds the files of every app of the AnyApps
+    //       family; the app must read and write where the files really are now.
+    // WHEN: every time the pins file is written or read. If the file is not in the new place but still in the old one, it is copied
+    //       over once (the old one is left alone), so nothing is lost for someone who did not move it.
+    const val SHARED_DIR = "AnyApps/AnyBoard"
+    fun autoFile(): File {
+        val root = Environment.getExternalStorageDirectory()
+        val f = File(root, "$SHARED_DIR/anyboard_pins.txt")
+        val old = File(root, "AnyBoard/anyboard_pins.txt")
+        if (!f.exists() && old.exists()) try { f.parentFile?.mkdirs(); old.copyTo(f) } catch (e: Exception) { Log.w("AnyBoard", "could not copy the pins file over", e) }
+        return f
+    }
 
     private fun localFile(ctx: Context): File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "anyboard_pins.txt")
 

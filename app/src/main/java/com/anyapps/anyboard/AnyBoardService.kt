@@ -239,7 +239,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         //     currentInputConnection?.setSelection(a, newSelStart)
         // }
         if (buf.isNotEmpty()) {
-            if (candidatesStart == -1 || newSelStart != candidatesEnd) { buf.setLength(0); refreshSugg() }
+            // CHANGE [14 Dec 2026, Avro broken] WHAT: (a) an editor that does not report its composing region (candidatesStart == -1) no longer
+            //  wipes the Avro letters: it is enough that our converted word still stands right before the caret; (b) when the letters
+            //  ARE dropped (the caret really moved) the old composing text is finished first.
+            //  WHY: (a) in such apps every keystroke wiped the buffer, so the next letter replaced the previous one; (b) the old
+            //  composing region stayed alive in the editor and the next Avro letters overwrote the word that stood there.
+            //  WHEN: on every selection update while Avro letters are being typed. (OLD: only the clear + refreshSugg line.)
+            if (candidatesStart == -1 && newSelStart == newSelEnd) {
+                val shown = Avro.convert(buf.toString())
+                val tb = currentInputConnection?.getTextBeforeCursor(shown.length, 0)?.toString()
+                if (tb == shown) return
+            }
+            if (candidatesStart == -1 || newSelStart != candidatesEnd) { buf.setLength(0); currentInputConnection?.finishComposingText(); refreshSugg() }
             return
         }
         if (swipeBest != null) return
@@ -764,8 +775,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // The bar shows ONE of: suggestions (middle = best guess) / clipboard chips (only at a sentence start) / tool icons.
+    private var suggDownAt = 0L     // time a finger went down on a suggestion cell (0 = none); see refreshBar
+    private var barDirty = false    // the bar was due a rebuild while a finger was down on a suggestion cell
     private fun refreshBar() {
         val b = bar ?: return
+        // CHANGE [14 Dec 2026] no rebuild while a finger is down on a suggestion cell (it would remove the cell and lose the tap);
+        // it is done when the finger is lifted. The 1.5 s limit stops a missed finger-up from blocking the bar for good.
+        if (suggDownAt != 0L && SystemClock.uptimeMillis() - suggDownAt < 1500L) { barDirty = true; return }
+        barDirty = false; suggDownAt = 0L
         b.removeAllViews()
         // keys: opens the menu | menu: closes it | any other plate: back to the keys
         val tbw = maxOf(dp(30), (dp(TB_W) * minOf(1f, barScale())).toInt())   // button width: follows a smaller keyboard
@@ -785,10 +802,27 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 tv.gravity = Gravity.CENTER
                 tv.setSingleLine()
                 if (i == 1) tv.setTypeface(tv.typeface, android.graphics.Typeface.BOLD)
+                // CHANGE [14 Dec 2026, suggestion tap sometimes did nothing]
+                //  WHAT: the cell picks the word when the finger LIFTS on it, and the bar is not rebuilt while a finger is down on it.
+                //        The long-press "forget this word" on a suggestion is removed (owner: no forgetting a learned word with one action).
+                //  WHY:  (1) the bar is rebuilt (removeAllViews) whenever the suggestions change; a rebuild between finger-down and
+                //        finger-up removed the touched cell, so no click ever came. Late selection updates, the 60 ms refresh and fast
+                //        typing all cause such rebuilds. (2) a press a little longer than a tap fired the long-press (forget) and the
+                //        click was cancelled, so nothing was pasted.
+                //  WHEN: every touch on a suggestion cell, in English, Avro and Bijoy.
+                //  (OLD: tv.setOnClickListener { pick(s) } and tv.setOnLongClickListener { forgetLearned ... })
                 if (s.isNotEmpty()) {
-                    tv.setOnClickListener { pick(s) }
-                    tv.setOnLongClickListener {
-                        if (dict.forgetLearned(s, mode)) { toast("Forgot \"$s\""); sugg = emptyList(); refreshSugg() }
+                    tv.setOnTouchListener { v, e ->
+                        when (e.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> { suggDownAt = SystemClock.uptimeMillis(); v.isPressed = true }
+                            MotionEvent.ACTION_UP -> {
+                                v.isPressed = false
+                                val inside = e.x >= 0f && e.x <= v.width && e.y >= 0f && e.y <= v.height
+                                suggDownAt = 0L
+                                if (inside) pick(s) else if (barDirty) refreshBar()
+                            }
+                            MotionEvent.ACTION_CANCEL -> { v.isPressed = false; suggDownAt = 0L; if (barDirty) refreshBar() }
+                        }
                         true
                     }
                 }
@@ -2701,16 +2735,34 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             typed = if (s == lit) "" else Avro.convert(lit)   // the English letters as typed are never "learned"
             buf.setLength(0)
             val r = wordAfter()   // [R17] the rest of the word (right of the cursor) is replaced too, not left behind
-            ic.commitText(s, 1)
-            if (r.isNotEmpty()) ic.deleteSurroundingText(0, r.length)
-            spaceIfAtEnd(ic)
+            // CHANGE [14 Dec 2026, Avro pick] WHAT: the word being typed is made plain text, taken out explicitly and the choice typed in, all in
+            //  one batch. OLD: commitText(s, 1) only, which replaces the word ONLY if the editor still has it as composing text.
+            //  WHY: when an app had dropped the composing region (or never kept it) the chosen word was added after the typed one
+            //  (a doubled word) or the tap seemed to do nothing. This way it works whether or not the region is still alive.
+            //  WHEN: every tap on a suggestion in Avro mode.
+            ic.beginBatchEdit()
+            try {
+                ic.finishComposingText()
+                val shown = Avro.convert(lit)
+                if (shown.isNotEmpty() && ic.getTextBeforeCursor(shown.length, 0)?.toString() == shown) ic.deleteSurroundingText(shown.length, 0)
+                ic.commitText(s, 1)
+                if (r.isNotEmpty()) ic.deleteSurroundingText(0, r.length)
+                spaceIfAtEnd(ic)
+            } finally { ic.endBatchEdit() }
         } else {
             val w = wordBefore()
             val r = wordAfter()   // [R17] the whole word is replaced; before, the right part stayed and got cut off by a space
             typed = w + r
-            if (typed.isNotEmpty()) ic.deleteSurroundingText(w.length, r.length)
-            ic.commitText(s, 1)
-            spaceIfAtEnd(ic)
+            // CHANGE [14 Dec 2026, English / Bijoy pick] WHAT: delete + commit + space in one batch, after finishing any composing text.
+            //  WHY: some apps keep their own composing region; a delete / commit in the middle of it could be thrown away or
+            //  undone by the app. WHEN: every tap on a suggestion in English and Bijoy mode.
+            ic.beginBatchEdit()
+            try {
+                ic.finishComposingText()
+                if (typed.isNotEmpty()) ic.deleteSurroundingText(w.length, r.length)
+                ic.commitText(s, 1)
+                spaceIfAtEnd(ic)
+            } finally { ic.endBatchEdit() }
         }
         // a mistake or short form that was fixed from the suggestion bar goes into the learned-words file;
         // tapping the typed word itself (the left slot) tells the keyboard "this word is right": it is taught as  word = word

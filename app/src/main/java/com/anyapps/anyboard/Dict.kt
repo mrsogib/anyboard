@@ -665,14 +665,22 @@ class Dict(private val ctx: Context) {
 }
 
 /**
- * Where the learned-words file lives. Working copy: AnyBoard/anyboard_learned.txt (next to the pins file, survives uninstall)
+ * Where the learned-words file lives. Working copy: AnyApps/AnyBoard/anyboard_learned.txt (next to the pins file, survives uninstall)
  * when file access is allowed, else the app's own folder. Extra copy: the place the user chose in Settings.
  */
 object LearnedFile {
     const val NAME = "anyboard_learned.txt"
     private const val TAG = "AnyBoard.LearnedFile"
 
-    private fun shared(): File = File(Environment.getExternalStorageDirectory(), "AnyBoard/$NAME")
+    // CHANGE [14 Dec 2026, files folder] WHAT / WHY / WHEN: same as Backup.autoFile: the file is now in AnyApps/AnyBoard/ (OLD: AnyBoard/); a
+    // file that is still only in the old place is copied over once, every time the learned-words file is opened.
+    private fun shared(): File {
+        val root = Environment.getExternalStorageDirectory()
+        val f = File(root, "${Backup.SHARED_DIR}/$NAME")
+        val old = File(root, "AnyBoard/$NAME")
+        if (!f.exists() && old.exists()) try { f.parentFile?.mkdirs(); old.copyTo(f) } catch (e: Exception) { Log.w(TAG, "could not copy the learned file over", e) }
+        return f
+    }
     private fun own(ctx: Context): File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, NAME)
 
     fun file(ctx: Context): File {
