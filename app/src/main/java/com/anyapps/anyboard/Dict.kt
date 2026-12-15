@@ -112,8 +112,9 @@ class Dict(private val ctx: Context) {
         sb.append("# New lines appear here when you fix a word from the suggestion bar, tap the left (typed) suggestion,\n")
         sb.append("# press Backspace right after an auto-correction, or type the same new word a few times.\n")
         sb.append("# You may edit this file with any editor. The keyboard reads it again every time it appears;\n")
-        sb.append("# a line you delete is forgotten. A copy is also kept in the place chosen in Settings, and\n")
-        sb.append("# is restored from there after a reinstall.\n")
+        // OWNER CHOICE [15 Dec 2026]: the header no longer talks about a copy "in the place chosen in Settings" (that extra saving is gone).
+        sb.append("# a line you delete is forgotten. With file access allowed, this file lives in AnyApps/AnyBoard/\n")
+        sb.append("# on the phone and is read from there again after a reinstall.\n")
         synchronized(learnedLock) {
             for (s in 0..1) {
                 sb.append("\n[").append(if (s == 0) "English" else "Bangla").append("]\n")
@@ -148,8 +149,7 @@ class Dict(private val ctx: Context) {
     /** Read the file again. What is in memory is REPLACED by what is in the file, so a line the user deleted is forgotten. */
     fun loadLearned() {
         try {
-            LearnedFile.restoreIfMissing(ctx)
-            val f = LearnedFile.file(ctx)
+            val f = LearnedFile.file(ctx)   // OLD: LearnedFile.restoreIfMissing(ctx) first, see the OWNER CHOICE note in LearnedFile
             if (!f.exists()) {
                 learnedAt = 0L
                 synchronized(learnedLock) { learnedMap.forEach { it.clear() } }
@@ -178,7 +178,7 @@ class Dict(private val ctx: Context) {
         }
     }
 
-    /** Write the working file and the copy in the place the user chose. */
+    /** Write the working file. (OWNER CHOICE [15 Dec 2026]: no second copy in "a place I choose" any more.) */
     fun saveLearned() {
         synchronized(learnedLock) {
             val text = formatLearned()
@@ -190,7 +190,7 @@ class Dict(private val ctx: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "could not write the learned-words file", e)
             }
-            LearnedFile.copyOut(ctx, text)
+            // OLD: LearnedFile.copyOut(ctx, text)   (the extra copy in a place the user chose; removed on the owner's request)
         }
     }
 
@@ -216,7 +216,7 @@ class Dict(private val ctx: Context) {
             }
             val fresh = parseLearned(text)
             for (s in 0..1) { learnedMap[s].clear(); learnedMap[s].putAll(fresh[s]) }
-            LearnedFile.copyOut(ctx, text)
+            // OLD: LearnedFile.copyOut(ctx, text)   (extra copy removed, see saveLearned)
         }
         rebuildRights()
     }
@@ -695,31 +695,7 @@ object LearnedFile {
         return own(ctx)
     }
 
-    private fun chosen(ctx: Context): Uri? = Prefs(ctx).s("learned_uri", "").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
-
-    /** after a fresh install: no working file yet, but a copy in the chosen place -> take it back */
-    fun restoreIfMissing(ctx: Context) {
-        try {
-            val f = file(ctx)
-            if (f.exists()) return
-            val u = chosen(ctx) ?: return
-            val text = ctx.contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: return
-            if (text.isNotBlank()) { f.parentFile?.mkdirs(); f.writeText(text) }
-        } catch (e: Exception) {
-            Log.w(TAG, "could not restore from the chosen place", e)
-        }
-    }
-
-    /** the copy in the chosen place (background, so typing never waits for it) */
-    fun copyOut(ctx: Context, text: String) {
-        val u = chosen(ctx) ?: return
-        Thread {
-            try {
-                val os = try { ctx.contentResolver.openOutputStream(u, "wt") } catch (e: Exception) { ctx.contentResolver.openOutputStream(u, "w") }
-                os?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-            } catch (e: Exception) {
-                Log.w(TAG, "could not write the copy in the chosen place", e)
-            }
-        }.start()
-    }
+    // OWNER CHOICE [15 Dec 2026]: the extra saving of the learned words "in a place I choose" is gone (the chosen() address, restoreIfMissing()
+    // and copyOut() were deleted, not commented out). The one file is AnyApps/AnyBoard/anyboard_learned.txt (or the app's own folder
+    // when file access is not allowed). The old preference "learned_uri", if it still exists on a phone, is simply never read.
 }

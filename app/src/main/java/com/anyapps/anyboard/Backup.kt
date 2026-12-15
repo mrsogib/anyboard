@@ -45,15 +45,16 @@ object Backup {
         if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
         else ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
-    /** the file the user chose in Settings (any folder), if any */
-    private fun chosenUri(ctx: Context): Uri? = Prefs(ctx).s("backup_uri", "").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
+    // OWNER CHOICE [15 Dec 2026]: the extra saving "in a place I choose" is gone: the chosenUri() address, its write in sync() and its read in
+    // restoreOnce() were deleted (not commented out). The pins file is kept in AnyApps/AnyBoard/ (all files access) or, without it, in
+    // the app's own folder. The old preference "backup_uri", if it still exists on a phone, is never read.
 
-    /** Writes the pins file to every place that is set up. Returns a short description of where it went. */
+    /** Writes the pins file to the place that is set up. Returns a short description of where it went. */
     @Synchronized
     fun sync(ctx: Context): String? {
         if (!Prefs(ctx).b("restored", false)) restoreOnce(ctx)   // a pending restore is tried first, so the file never stays stuck waiting for it
         val clips = Store.read(ctx)
-        // SAFETY GATE, intentional: until the old pins file has been read once (restoreOnce), the shared / chosen files are never
+        // SAFETY GATE, intentional: until the old pins file has been read once (restoreOnce), the shared file is never
         // overwritten. A fresh install has no pins yet and would otherwise replace the saved ones with an empty list.
         val safe = Prefs(ctx).b("restored", false)
         var where: String? = null
@@ -63,13 +64,6 @@ object Backup {
             f.outputStream().use { write(clips, it) }
             where = f.absolutePath
         } catch (e: Exception) { Log.w("AnyBoard", "sync failed", e) }
-        if (safe) chosenUri(ctx)?.let { u ->
-            try {
-                val os = try { ctx.contentResolver.openOutputStream(u, "wt") } catch (e: Exception) { ctx.contentResolver.openOutputStream(u, "w") }
-                os?.use { write(clips, it) }
-                where = where ?: u.toString()
-            } catch (e: Exception) { Log.w("AnyBoard", "sync failed", e) }
-        }
         if (where == null) try {
             val f = localFile(ctx)
             f.outputStream().use { write(clips, it) }
@@ -170,7 +164,6 @@ object Backup {
             val f = autoFile()
             if (f.exists()) { try { f.inputStream().use { read(ctx, it) }; done = true } catch (e: Exception) { Log.w("AnyBoard", "restoreOnce failed", e) } } else done = true
         }
-        chosenUri(ctx)?.let { u -> try { ctx.contentResolver.openInputStream(u)?.use { read(ctx, it) }; done = true } catch (e: Exception) { Log.w("AnyBoard", "restoreOnce failed", e) } }
         if (done) p.put("restored", true)
     }
 }

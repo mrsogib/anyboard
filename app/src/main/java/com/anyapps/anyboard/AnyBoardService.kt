@@ -82,7 +82,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // true right after a plain space was typed; a double-tap slide may take that space back (see undoFirstSpace).
     // Any other key clears it, so the undo can only ever remove the space that the first tap typed.
     private var spaceUndoable = false
+    // SELECTION ANCHOR STATE [14 Dec 2026, see the block "Where did the selection start?" below]. ONE place for every way of
+    // selecting (Select plate arrows, Space double-tap slide, Up / Down / Home / End): selAnchor = the fixed end of the selection,
+    // selEnd = the moving end WE last wrote with setSelection (-1 = unknown, e.g. after the editor moved it with a key).
     private var selAnchor = -1
+    private var selEnd = -1
     private var selA = 0
     private var selB = 0
     private var forceNum = false
@@ -182,7 +186,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         swipeBest = null
         viewMode = 0
         selMode = false
-        selAnchor = -1
+        selAnchor = -1; selEnd = -1
         lock = false
         tapState = 0
         autoUp = false
@@ -760,7 +764,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         when (id) {
             // a toolbar icon that opens a plate also closes it again
             "edit" -> if (viewMode == 3) { viewMode = 0; renderBody() }
-            else { selMode = false; selAnchor = -1; viewMode = 3; renderBody() }
+            else { selMode = false; selAnchor = -1; selEnd = -1; viewMode = 3; renderBody() }
             "voice" -> startVoice()
             "clip" -> if (viewMode == 1) { viewMode = 0; renderBody() }   // the clipboard icon opens and closes the plate
             else { clipSelMode = false; clipSel.clear(); clipScrollY = 0; viewMode = 1; renderBody() }
@@ -788,7 +792,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val tbw = maxOf(dp(30), (dp(TB_W) * minOf(1f, barScale())).toInt())   // button width: follows a smaller keyboard
         val menuBtn = pill(Icons.GRID, viewMode == 2)   // always the same 4-square icon, on every plate
         menuBtn.setOnClickListener {
-            selMode = false; selAnchor = -1
+            selMode = false; selAnchor = -1; selEnd = -1
             viewMode = if (viewMode == 0) 2 else 0
             renderBody()
         }
@@ -1113,13 +1117,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     /** The end that moves: the caret, or (selecting) the end of the selection that is not the anchor. */
     private fun joyFrom(sel: SelSnap, dir: Int): Int =
-        if (selMode) { val a = anchorFor(sel, selAnchor); if (sel.s == sel.e) sel.s else if (a == sel.s) sel.e else sel.s }
+        if (selMode) movingEnd(sel, resolveAnchor(sel))   // OLD: anchorFor(sel, selAnchor) (see the anchor block)
         else if (sel.s == sel.e) sel.s else if (dir < 0) sel.s else sel.e   // a plain move first leaves a selection at its edge
 
     /** The ONE place that writes the result: Select on = anchor stays, moving end goes to [target]; Select off = caret at [target]. */
     private fun joyGo(ic: InputConnection, sel: SelSnap, target: Int) {
         val t = target.coerceIn(0, sel.base + sel.text.length)
-        if (selMode) { val a = anchorFor(sel, selAnchor); selAnchor = a; ic.setSelection(a, t) } else ic.setSelection(t, t)
+        if (selMode) writeSel(ic, resolveAnchor(sel), t)   // OLD: anchorFor + a bare setSelection, nothing remembered
+        else { ic.setSelection(t, t); selAnchor = t; selEnd = t }
     }
 
     /** Left / Right tap: one visible character. */
@@ -1417,7 +1422,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // state), moves the moving end by one character, and sends ONE setSelection(anchor, end). No collapse = no blink.
 
     /** The editor's selection, read from the editor itself. [base] is the document offset of [text]. s <= e. */
-    private class SelSnap(val base: Int, val text: String, val s: Int, val e: Int)
+    // CHANGE [14 Dec 2026, anchor] SelSnap also carries the editor's RAW start / end (rs / re, not sorted). OLD: only the sorted s / e, which
+    // threw away the one thing the editor knows for sure about a selection: which end is the base (where it started).
+    private class SelSnap(val base: Int, val text: String, val s: Int, val e: Int, val rs: Int, val re: Int)
 
     private fun readSel(ic: InputConnection): SelSnap? {
         val et = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return null
@@ -1425,15 +1432,64 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (et.selectionStart < 0 || et.selectionEnd < 0) return null   // the editor does not say where the selection is
         val a = et.startOffset + et.selectionStart
         val b = et.startOffset + et.selectionEnd
-        return SelSnap(et.startOffset, t, minOf(a, b), maxOf(a, b))
+        return SelSnap(et.startOffset, t, minOf(a, b), maxOf(a, b), a, b)
     }
 
-    /** The fixed end of the selection: the anchor we kept if it is still one of its ends, else the start. */
-    private fun anchorFor(sel: SelSnap, anchor0: Int): Int = when {
-        sel.s == sel.e -> sel.s                    // collapsed: the caret is the anchor
-        anchor0 == sel.s || anchor0 == sel.e -> anchor0
-        else -> sel.s                              // the selection was changed by something else: start over from its start
+    // =====================================================================================================================
+    // NEW [14 Dec 2026, "Where did the selection start?"] - the anchor mechanism for EVERY way of selecting.
+    //
+    // THE PROBLEM: a selection has two ends, the ANCHOR (where it started, never moves) and the MOVING END. The keyboard cannot
+    //   ask Android "which end is the anchor", so it has to remember it, and the remembering was weak:
+    //   (1) it was set from late, cached numbers (selA / selB) when Select was switched on;
+    //   (2) the Space slide and the Select plate each kept their own anchor, so a selection started by one and continued by the
+    //       other (or by Up / Down / Home / End, where the EDITOR extends from ITS own base) had two different starting points;
+    //   (3) the check "is the remembered anchor still one end of the selection?" can be true by accident, and it threw away the
+    //       direction the editor itself reports;
+    //   (4) a key press that moved the selection in the editor left the remembered state wrong without anything noticing.
+    //   Result: after some random arrow press the selection "forgot" where it began and jumped to the wrong side.
+    //
+    // THE RULES (one function, resolveAnchor, applies them every time the selection is touched, always on a LIVE read):
+    //   R-A  Collapsed (no selection): the caret is the anchor (a new selection starts here).
+    //   R-B  The selection is exactly what WE last wrote (selAnchor .. selEnd): our remembered anchor is right. This also works
+    //        in editors that report the two ends sorted.
+    //   R-C  The editor reports its ends reversed (raw start > raw end): it is telling us the base itself, so the raw start IS
+    //        the anchor (EditText keeps the direction of the last setSelection(base, extent)).
+    //   R-D  Something else changed the selection (a key, a finger, the app) but our anchor is still one of its two ends: keep it.
+    //   R-E  Otherwise: a selection we know nothing about: it starts at its raw start.
+    //   And the editor's own key moves (Shift + Up / Down / Home / End) extend from the editor's base, so before sending such a
+    //   key the editor's base is set to OUR anchor (moveByKey), and after it the exact end is marked unknown (selEnd = -1).
+    // WHEN: every Select plate arrow, every step of the Space slide, every Up / Down / Home / End with Select on.
+    // The old anchorFor() is kept below as a comment.
+    // =====================================================================================================================
+    private fun resolveAnchor(sel: SelSnap): Int {
+        val a = when {
+            sel.s == sel.e -> sel.s                                                                              // R-A
+            selAnchor >= 0 && selEnd >= 0 && minOf(selAnchor, selEnd) == sel.s && maxOf(selAnchor, selEnd) == sel.e -> selAnchor   // R-B
+            sel.rs > sel.re -> sel.rs                                                                            // R-C
+            selAnchor == sel.s || selAnchor == sel.e -> selAnchor                                                // R-D
+            else -> sel.rs                                                                                       // R-E
+        }
+        selAnchor = a
+        return a
     }
+
+    /** The end that moves, given the anchor: the caret when nothing is selected, else the end that is not the anchor. */
+    private fun movingEnd(sel: SelSnap, anchor: Int): Int = if (sel.s == sel.e) sel.s else if (anchor == sel.s) sel.e else sel.s
+
+    /** The ONE way this keyboard writes a selection: anchor first, moving end second, and both remembered (see R-B). */
+    private fun writeSel(ic: InputConnection, anchor: Int, end: Int) {
+        ic.setSelection(anchor, end)
+        selAnchor = anchor
+        selEnd = end
+    }
+
+    // OLD (commented out, not deleted) - anchorFor: only rules R-A and R-D, no memory of what was written, no editor direction.
+    // /** The fixed end of the selection: the anchor we kept if it is still one of its ends, else the start. */
+    // private fun anchorFor(sel: SelSnap, anchor0: Int): Int = when {
+    //     sel.s == sel.e -> sel.s                    // collapsed: the caret is the anchor
+    //     anchor0 == sel.s || anchor0 == sel.e -> anchor0
+    //     else -> sel.s                              // the selection was changed by something else: start over from its start
+    // }
 
     /** Number of chars of the one visible character before (dir < 0) or after (dir > 0) index [i] of [text]. 0 at the edge. */
     private fun graphemeAt(text: String, i: Int, dir: Int): Int {
@@ -1451,23 +1507,41 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     /**
-     * Moves the MOVING END of the selection one character in [dir], keeping [anchor0] fixed. Going back past the anchor
-     * shrinks the selection and going further selects the other side (the selection is always anchor..moving end).
-     * Returns the anchor used, so the caller can keep it for the next step.
+     * Moves the MOVING END of the selection one character in [dir], keeping the ANCHOR fixed (see the anchor block). Going back
+     * past the anchor shrinks the selection and going further selects the other side.
+     * CHANGE [14 Dec 2026, anchor] WHAT: the anchor comes from resolveAnchor (shared by every way of selecting) and the result goes
+     * through writeSel; an editor that does not report its selection gets the editor's own Shift + Left / Right key.
+     * OLD: the caller passed its own anchor in and out (extendBy(ic, dir, anchor0)); the Space slide and the Select plate kept
+     * separate anchors, and with no extracted text nothing happened at all.
      */
-    private fun extendBy(ic: InputConnection, dir: Int, anchor0: Int): Int {
-        val sel = readSel(ic) ?: return anchor0
-        val anchor = anchorFor(sel, anchor0)
-        val pos = if (sel.s == sel.e) sel.s else if (anchor == sel.s) sel.e else sel.s
+    private fun extendBy(ic: InputConnection, dir: Int) {
+        val sel = readSel(ic)
+        if (sel == null) { sendKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_SHIFT_ON); return }
+        val anchor = resolveAnchor(sel)
+        val pos = movingEnd(sel, anchor)
         val n = graphemeAt(sel.text, pos - sel.base, dir)
-        if (n > 0) ic.setSelection(anchor, maxOf(0, pos + dir * n))   // ONE call: anchor first, new end second
-        return anchor
+        if (n > 0) writeSel(ic, anchor, maxOf(0, pos + dir * n))   // ONE call: anchor first, new end second
     }
+
+    // OLD (commented out, not deleted) - extendBy with a caller-owned anchor:
+    // /**
+    //  * Moves the MOVING END of the selection one character in [dir], keeping [anchor0] fixed. Going back past the anchor
+    //  * shrinks the selection and going further selects the other side (the selection is always anchor..moving end).
+    //  * Returns the anchor used, so the caller can keep it for the next step.
+    //  */
+    // private fun extendBy(ic: InputConnection, dir: Int, anchor0: Int): Int {
+    //     val sel = readSel(ic) ?: return anchor0
+    //     val anchor = anchorFor(sel, anchor0)
+    //     val pos = if (sel.s == sel.e) sel.s else if (anchor == sel.s) sel.e else sel.s
+    //     val n = graphemeAt(sel.text, pos - sel.base, dir)
+    //     if (n > 0) ic.setSelection(anchor, maxOf(0, pos + dir * n))   // ONE call: anchor first, new end second
+    //     return anchor
+    // }
 
     /** Select plate arrow Left / Right while Select is on. */
     private fun plateStep(dir: Int) {
         val ic = currentInputConnection ?: return
-        selAnchor = extendBy(ic, dir, selAnchor)
+        extendBy(ic, dir)   // OLD: selAnchor = extendBy(ic, dir, selAnchor)
     }
 
     /**
@@ -1484,11 +1558,15 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     /** Space double-tap slide: one step of a drag. [dragAnchor] stays fixed until the Space press ends (onCursorEnd). */
     private fun spaceDragStep(dir: Int) {
         val ic = currentInputConnection ?: return
+        // CHANGE [14 Dec 2026, anchor] WHAT: the slide uses the shared anchor state like everything else; a new slide forgets the old
+        // state once (selAnchor = -1) so the anchor is taken from the caret (rule R-A) after the first space is taken back.
+        // OLD: dragAnchor = readSel(ic)?.s and dragAnchor = extendBy(ic, dir, dragAnchor), a private anchor nobody else knew.
         if (dragAnchor < 0) {          // first step of this slide
             undoFirstSpace(ic)
-            dragAnchor = readSel(ic)?.s ?: return
+            dragAnchor = 0             // only a flag now: "a slide is running"; cleared in onCursorEnd
+            selAnchor = -1; selEnd = -1
         }
-        dragAnchor = extendBy(ic, dir, dragAnchor)   // select AND unselect: going back toward the anchor shrinks it
+        extendBy(ic, dir)   // select AND unselect: going back toward the anchor shrinks it
     }
 
     /**
@@ -1525,6 +1603,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // Selecting: Shift + the key. The editor extends its own selection from its anchor, so there is no collapse (no blink)
         // and the editor's own line wrapping is used. Works for Up / Down / Home / End.
         if (select) {
+            // CHANGE [@D@, anchor] WHAT: before the editor extends the selection with Shift + key, its base is set to OUR anchor
+            // (only if it is not already), and afterwards the exact end is marked unknown. WHY: the editor extends from ITS base; if
+            // that was the other end than our anchor, the selection grew from the wrong side and our anchor was forgotten.
+            // OLD: sendKey(code, META_SHIFT_ON) and nothing else.
+            val sel = readSel(ic)
+            if (sel != null) {
+                val a = resolveAnchor(sel)
+                val m = movingEnd(sel, a)
+                if (sel.rs != a || sel.re != m) ic.setSelection(a, m)
+                selAnchor = a; selEnd = -1
+            }
             sendKey(code, KeyEvent.META_SHIFT_ON)
             return
         }
@@ -1605,7 +1694,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         flushAvro()
         val p = maxOf(0, pos)
         try {
-            if (selMode) ic.setSelection(if (selAnchor >= 0) selAnchor else minOf(selA, selB), p) else ic.setSelection(p, p)
+            // CHANGE [14 Dec 2026, anchor] WHAT: the fallback jump uses the shared anchor (resolveAnchor / writeSel) too.
+            // OLD: ic.setSelection(if (selAnchor >= 0) selAnchor else minOf(selA, selB), p), which guessed from cached numbers.
+            val sel = readSel(ic)
+            if (selMode && sel != null) writeSel(ic, resolveAnchor(sel), p)
+            else if (selMode) ic.setSelection(if (selAnchor >= 0) selAnchor else minOf(selA, selB), p)
+            else { ic.setSelection(p, p); selAnchor = p; selEnd = p }
         } catch (e: Exception) { Log.w("AnyBoard", "moveTo failed", e) }
     }
 
@@ -1660,7 +1754,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         sel.background = rr(if (selMode) pal.accent else pal.key, 28f)
         sel.setOnClickListener {
             selMode = !selMode
-            selAnchor = if (selMode) minOf(selA, selB) else -1
+            // CHANGE [14 Dec 2026, anchor] the anchor is no longer guessed from the cached selA / selB here; it is worked out from the LIVE
+            // selection at the first step (resolveAnchor), and a selection made before (e.g. by the Space slide) keeps its direction.
+            // OLD: selAnchor = if (selMode) minOf(selA, selB) else -1
             renderBody()
         }
         val pad = LinearLayout(this)

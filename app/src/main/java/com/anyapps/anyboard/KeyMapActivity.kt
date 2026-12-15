@@ -100,5 +100,6 @@ class KeyMapActivity : Activity() {
         sec("Joint letters (যুক্তাক্ষর)")
         (if (tab == 0) KeyMap.avroJoint else KeyMap.bijoyJoint).forEach { row(it) }
         setContentView(sv)
+        padForSystemBars(sv)   // targetSdk 36: edge to edge, see padForSystemBars in SettingsActivity.kt
     }
 }

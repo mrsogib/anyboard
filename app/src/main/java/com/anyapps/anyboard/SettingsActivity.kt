@@ -192,12 +192,8 @@ class SettingsActivity : Activity() {
         card?.addView(s7)
         btn("Edit learned words") { startActivity(Intent(this, LearnedActivity::class.java)) }
         btn("Save learned words now") { Dict.get(this).saveLearned(); toast("Saved"); updateStatus() }
-        btn("Also save them in a place I choose") {
-            startActivityForResult(
-                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, LearnedFile.NAME), 13
-            )
-        }
+        // OWNER CHOICE [15 Dec 2026]: there is NO "Also save them in a place I choose" button (learned words). One file is enough:
+        // AnyApps/AnyBoard/anyboard_learned.txt. (Deleted, not commented out.)
         btn("Add learned words from a file") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 14)
         }
@@ -293,7 +289,7 @@ class SettingsActivity : Activity() {
         s4 = TextView(this); card?.addView(s4)
         btn("Allow screenshots in clipboard") { requestPerm(mediaPerm()) }
         s5 = TextView(this); card?.addView(s5)
-        btn("Allow file access (saves the file in AnyBoard/ on the phone)") {
+        btn("Allow file access (saves the files in AnyApps/AnyBoard/ on the phone)") {
             if (Build.VERSION.SDK_INT >= 30) {
                 try {
                     startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
@@ -302,12 +298,8 @@ class SettingsActivity : Activity() {
                 }
             } else requestPerm(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
-        btn("Also save it in a place I choose") {
-            startActivityForResult(
-                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "anyboard_pins.txt"), 11
-            )
-        }
+        // OWNER CHOICE [15 Dec 2026]: there is NO "Also save it in a place I choose" button (pins file). One file is enough:
+        // AnyApps/AnyBoard/anyboard_pins.txt. (Deleted, not commented out.)
         btn("Save the file now") { backupNow() }
         btn("Restore pins from a file") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 12)
@@ -319,6 +311,7 @@ class SettingsActivity : Activity() {
         // OWNER CHOICE [14 Dec 2026]: there is NO "Clear clipboard history" button in Settings. The user must not wipe the clipboard
         // history explicitly here; unpinned items leave by themselves after 6 hours, pinned items stay until they are unpinned.
         setContentView(sv)
+        padForSystemBars(sv)   // targetSdk 36: screens are drawn edge to edge, keep the content clear of the navigation bar
     }
 
     private fun mediaPerm() =
@@ -341,21 +334,9 @@ class SettingsActivity : Activity() {
         val u = data?.data
         if (resultCode != RESULT_OK || u == null) return
         try {
-            if (requestCode == 11) {
-                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                prefs.put("backup_uri", u.toString())
-                Backup.restoreOnce(this)   // if the chosen file already holds pins, take them back before anything is written into it
-                backupNow()
-            } else if (requestCode == 12) {
+            // OWNER CHOICE [15 Dec 2026]: request codes 11 (pins: save in a place I choose) and 13 (learned words: same) are gone with their buttons.
+            if (requestCode == 12) {
                 toast(contentResolver.openInputStream(u)?.use { Backup.read(this, it) } ?: "Could not read the file")
-            } else if (requestCode == 13) {
-                contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                prefs.put("learned_uri", u.toString())
-                val d = Dict.get(this)
-                val had = contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: ""
-                if (had.isNotBlank()) d.importLearned(had)   // words already in the chosen file are kept
-                d.saveLearned()
-                toast("Learned words are also saved in the place you chose")
             } else if (requestCode == 14) {
                 val text = contentResolver.openInputStream(u)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: ""
                 toast("Added " + Dict.get(this).importLearned(text) + " learned words")
@@ -368,15 +349,11 @@ class SettingsActivity : Activity() {
 
     private fun updateStatus() {
         s4.text = if (granted(mediaPerm())) "✓ Screenshots allowed" else "Screenshots not allowed yet"
-        val chosen = prefs.s("backup_uri", "").isNotEmpty()
-        s5.text = when {
-            Backup.canAuto(this) -> "✓ File saved automatically at AnyApps/AnyBoard/anyboard_pins.txt" + (if (chosen) " and in the place you chose" else "")
-            chosen -> "✓ File saved in the place you chose. (Allow file access to also keep a copy in AnyBoard/)"
-            else -> "Not safe from uninstall yet: allow file access, or choose a place."
-        }
-        val lc = prefs.s("learned_uri", "").isNotEmpty()
-        s7.text = "File: " + Dict.get(this).learnedPath() + (if (lc) "\n✓ also saved in the place you chose" else "") +
-            (if (!Backup.canAuto(this) && !lc) "\nNot safe from uninstall: allow file access (section 9) or choose a place." else "")
+        // OWNER CHOICE [15 Dec 2026]: the status lines no longer mention "the place you chose" (that extra saving is gone).
+        s5.text = if (Backup.canAuto(this)) "✓ File saved automatically at AnyApps/AnyBoard/anyboard_pins.txt"
+                  else "Not safe from uninstall yet: allow file access."
+        s7.text = "File: " + Dict.get(this).learnedPath() +
+            (if (!Backup.canAuto(this)) "\nNot safe from uninstall: allow file access (section 9)." else "")
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -394,5 +371,31 @@ class SettingsActivity : Activity() {
         Backup.restoreOnce(this)
         Thread { Backup.sync(this) }.start()   // makes the pins file the first time the app is opened
         updateStatus()
+    }
+}
+
+/**
+ * Android 15 and newer draw every screen edge to edge for an app that targets API 35 or higher (this app targets 36), so the
+ * content would run under the navigation bar and display cutouts. This adds the missing padding on the left, right and bottom
+ * (the top is already handled by the action bar) and does nothing where the system reports no bars. Same look as before.
+ */
+@Suppress("DEPRECATION")
+internal fun padForSystemBars(v: android.view.View) {
+    val l = v.paddingLeft
+    val r = v.paddingRight
+    val b = v.paddingBottom
+    (v as? android.view.ViewGroup)?.clipToPadding = false
+    v.setOnApplyWindowInsetsListener { view, ins ->
+        val il: Int
+        val ir: Int
+        val ib: Int
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val x = ins.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+            il = x.left; ir = x.right; ib = x.bottom
+        } else {
+            il = ins.systemWindowInsetLeft; ir = ins.systemWindowInsetRight; ib = ins.systemWindowInsetBottom
+        }
+        view.setPadding(l + il, view.paddingTop, r + ir, b + ib)
+        ins
     }
 }

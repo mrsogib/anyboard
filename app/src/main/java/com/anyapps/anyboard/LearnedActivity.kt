@@ -47,5 +47,6 @@ class LearnedActivity : Activity() {
         bt("Close") { finish() }
         root.addView(row)
         setContentView(root)
+        padForSystemBars(root)   // targetSdk 36: edge to edge, see padForSystemBars in SettingsActivity.kt
     }
 }
