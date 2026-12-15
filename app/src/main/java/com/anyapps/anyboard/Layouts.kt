@@ -205,16 +205,19 @@ object Layouts {
             // $ and ৳: the one that matches the keyboard is on the face, the other is behind.
             val cur = if (bn) sk("৳", "$") else sk("$", "৳")
             rows.add(listOf(sk("!"), sk("@"), sk("#", "№"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*", "× ★"), sk("("), sk(")")))
+            // OWNER REQUEST [15 Dec 2026]: ≤ ≥ π µ are on the symbol plate, each BEHIND an existing key (hold the key): ≤ behind <, ≥ behind >,
+            // π behind √, µ behind °. No key was added or removed, so the plate of R1 below is unchanged. (OLD: they were only behind c
+            // on the letter keys, see SYM.)
             // OWNER REQUIREMENT [R1]: 3rd row (10 keys) and 4th row (9 keys + backspace) are the owner's plate. Ask before changing.
             // Every symbol has its own key; a few extras sit behind them.
             rows.add(listOf(
-                sk("~"), sk(":"), sk(";"), sk("√"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("[", "{"), sk("]", "}")
+                sk("~"), sk(":"), sk(";"), sk("√", "π"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("[", "{"), sk("]", "}")
             ))
             // the backspace is as wide as the average of a normal key and Enter; the other nine keys give the space
             val w9 = (10f - (1f + 1.5f) / 2f) / 9f
             rows.add(listOf(
-                sk("\"", w = w9), sk("'", "`", w = w9), sk("°", "• ¶", w = w9), sk("©", "® ™ ✓", w = w9), sk("\\", "|", w = w9),
-                sk("<", "« ‹", w = w9), sk(">", "» ›", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
+                sk("\"", w = w9), sk("'", "`", w = w9), sk("°", "• ¶ µ", w = w9), sk("©", "® ™ ✓", w = w9), sk("\\", "|", w = w9),
+                sk("<", "« ‹ ≤", w = w9), sk(">", "» › ≥", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
                 Key("", (1f + 1.5f) / 2f, T_DEL, icon = Icons.DEL)
             ))
             rows.add(listOf(Key("ABC", 1.5f, T_ABC, ext = true), Key(",", 1f, T_CHAR, ";"), sp, Key(".", 1f, T_CHAR, "…"), enter))

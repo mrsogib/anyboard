@@ -501,6 +501,38 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         } else {
             r.addView(pn, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
+        // CHANGE [15 Dec 2026, keyboard sank under the navigation bar]
+        //  WHAT: on Android 15 and newer the keyboard is lifted by the height of the navigation bar (only while it is shown with buttons), and a strip in the keyboard colour
+        //        fills the space under it (regular and one-hand keyboard; the floating keyboard is positioned freely and is left alone).
+        //  WHY:  my change of targetSdk from 34 to 36 (14 Dec 2026, for the AAB / Play rules) made Android draw EVERY window edge to edge
+        //        for this app, the keyboard window too. Nobody moved the keys up, so the bottom row (?123, comma, space, dot, Enter)
+        //        ended up under the navigation bar. That was my mistake: I handled the Settings screens but forgot the keyboard itself.
+        //  WHEN: every time the keyboard view is built and whenever Android reports new insets (rotation, 3-button / gesture
+        //        navigation change). Below Android 15 nothing changes (no enforcement there, so no extra space is added).
+        //  (OLD: nothing here, the panel sat at the very bottom of the window.)
+        if (!floating && Build.VERSION.SDK_INT >= 35) {
+            val navFill = View(this)
+            navFill.setBackgroundColor(pal.bg)
+            r.addView(navFill, FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM))
+            r.setOnApplyWindowInsetsListener { v, ins ->
+                // CHANGE [15 Dec 2026, dynamic] WHAT: the lift follows what is TAPPABLE at the bottom right now: the full bar height with
+                // the 3-button bar, 0 with gesture navigation and 0 while the bar is hidden (down arrow of the bar), and it changes
+                // again the moment the bar is shown or hidden. WHY: navigationBars() also reports the thin gesture strip, so gesture
+                // phones got a useless gap. getInsets() only counts bars that are visible, tappableElement() only counts bars with
+                // buttons. WHEN: Android sends new insets on every such change, and this listener runs each time.
+                // OLD: ins.getInsets(android.view.WindowInsets.Type.navigationBars())
+                val nb = ins.getInsets(android.view.WindowInsets.Type.tappableElement())
+                for (i in 0 until r.childCount) {
+                    val c = r.getChildAt(i)
+                    val lp = c.layoutParams as FrameLayout.LayoutParams
+                    if (c === navFill) { lp.height = nb.bottom } else { lp.bottomMargin = nb.bottom }
+                    c.layoutParams = lp
+                }
+                v.setPadding(nb.left, 0, nb.right, 0)
+                ins
+            }
+            r.requestApplyInsets()
+        }
         renderBody()
         applyLayout()
         refreshBar()

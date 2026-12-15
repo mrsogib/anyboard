@@ -2,6 +2,11 @@ name: Build debug APK  # signing and AAB are switched off for now, see the OWNER
 on:
   push:
   workflow_dispatch:
+# OWNER REQUEST [15 Dec 2026]: the two GitHub warnings ("Node.js 20 is deprecated" and "setup-java v4 is deprecated") are fixed by newer
+# action versions that run on Node 24: checkout v4 -> v6, setup-java v4 -> v5 (the version GitHub names as the replacement),
+# setup-gradle v4 -> v5, upload-artifact v4 -> v7. setup-gradle v5 and NOT v6 on purpose: v6 makes you accept extra terms of use
+# (gradle-actions-caching license); v5 is also Node 24 and has no new terms. The commented signing steps below still say @v4:
+# use the versions above if they are switched back on.
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,12 +23,12 @@ jobs:
     #   ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
     #   ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: 8.13
 
@@ -69,7 +74,7 @@ jobs:
 
       # ACTIVE: the debug APK you install on the phone
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AnyBoard-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
