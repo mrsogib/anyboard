@@ -11,6 +11,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Vibrator
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
@@ -169,6 +172,8 @@ class SettingsActivity : Activity() {
         section("2 · Typing")
         sw("Auto-correct", "autocorrect", true, "Fixes a word when you press Space, using your learned-words file and the built-in word list. Names (a Capitalised word in the middle of a sentence) and ALL-CAPS words are left alone. Backspace right after a fix puts back what you typed and teaches the keyboard that word. You can also switch this on or off from the menu that opens when you hold the Space bar. The suggestion bar is always on.")
         sw("Swipe typing (English)", "swipe", true)
+        // NEW [16 Dec 2026, R22] switch for the emoji hints in the suggestion bar (on by default: owner request)
+        sw("Emoji suggestions", "emoji_sugg", true, "A word like happy, funny, love or sad shows matching emojis from the keyboard's emoji list next to the suggestions. Tap one to add it after the word.")
         sw("Number row", "numrow", true)
         sw("Key preview popup", "preview", true)
         sub("Languages offered when you hold the Space bar")
@@ -200,22 +205,22 @@ class SettingsActivity : Activity() {
 
         section("4 · Feedback")
         sw("Vibration", "vibrate", true)
-        slider("Vibration strength", "vib_str", 0, 100, 50, { "$it %" }) {
+        slider("Vibration strength", "vib_str", 0, 100, DEF_VIBRATION_STRENGTH, { "$it %" }) {
             Haptics.pulse(getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator, it)   // feel it right away
         }
-        sw("Key sound", "sound", false, "Uses the phone's touch sounds.")
-        slider("Sound strength", "snd_str", 0, 100, 50, { "$it %" })
+        sw("Key sound", "sound", DEF_SOUND, "Uses the phone's touch sounds.")
+        slider("Sound strength", "snd_str", 0, 100, DEF_SOUND_STRENGTH, { "$it %" })
 
         section("5 · Look")
         sw("Follow the phone's colours and dark mode", "follow", true, "Off = use the theme chosen below, inside the app.")
         radio("In-app theme (used when the switch above is off)", "app_theme", listOf("Light", "Dark", "AMOLED"), 1)
         sw("Pure black (AMOLED) in dark mode", "amoled", false, "Only when following the phone.")
-        radio("Contrast of Shift, Backspace, Enter and ?123", "contrast", listOf("Low", "High", "Max"), 1)
-        radio("Space between keys", "gapi", listOf("Normal", "Wide", "Wider"), 1)
+        radio("Contrast of Shift, Backspace, Enter and ?123", "contrast", listOf("Low", "High", "Max"), DEF_CONTRAST)
+        radio("Space between keys", "gapi", listOf("Normal", "Wide", "Wider"), DEF_KEY_GAP)
 
         section("6 · Size and spacing")
-        slider("Keyboard height", "height", 70, 130, 100, { "$it %  (a key row ≈ ${dp(50) * it / 100} px)" })
-        slider("Bar height", "bar", 20, 48, 32, { "$it dp  (≈ ${dp(it)} px)" })
+        slider("Keyboard height", "height", 70, 130, DEF_HEIGHT_PERCENT, { "$it %  (a key row ≈ ${dp(50) * it / 100} px)" })
+        slider("Bar height", "bar", 20, 48, DEF_BAR_DP, { "$it dp  (≈ ${dp(it)} px)" })
         note("One height for the toolbar, the row under the keys (its upper half still works as Space, Enter and ?123) and the grip row of the floating keyboard.")
         note("The floating keyboard always keeps the proportions of the regular one: drag a corner to make it bigger or smaller.")
 
@@ -287,7 +292,7 @@ class SettingsActivity : Activity() {
 
         section("9 · Pinned items file", "Pinned texts (as they are) and the full path and file name of pinned pictures are saved to a file every time you pin or unpin. After a reinstall they come back from it.")
         s4 = TextView(this); card?.addView(s4)
-        btn("Allow screenshots in clipboard") { requestPerm(mediaPerm()) }
+        btn("Allow recent pictures in the clipboard") { requestPerms(Media.wanted()) }   // [16 Dec 2026] was: screenshots, one permission name
         s5 = TextView(this); card?.addView(s5)
         btn("Allow file access (saves the files in AnyApps/AnyBoard/ on the phone)") {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -296,7 +301,7 @@ class SettingsActivity : Activity() {
                 } catch (e: Exception) {
                     startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 }
-            } else requestPerm(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else requestPerms(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE))   // Android 6-10
         }
         // OWNER CHOICE [15 Dec 2026]: there is NO "Also save it in a place I choose" button (pins file). One file is enough:
         // AnyApps/AnyBoard/anyboard_pins.txt. (Deleted, not commented out.)
@@ -310,16 +315,31 @@ class SettingsActivity : Activity() {
         }
         // OWNER CHOICE [14 Dec 2026]: there is NO "Clear clipboard history" button in Settings. The user must not wipe the clipboard
         // history explicitly here; unpinned items leave by themselves after 6 hours, pinned items stay until they are unpinned.
+        // NEW [16 Dec 2026, owner request] OWNER REQUIREMENT [R18] (README): recent pictures from ANY folder in the clipboard plate, and the
+        // owner decides which folders are left out. Section 10 holds the two controls. The permission button stays in section 9 (unchanged place).
+        section("10 · Pictures in the clipboard", "The clipboard plate shows your newest pictures from any folder (screenshots, camera photos, downloads, chat apps ...), at most 10.")
+        radio("Keep a picture in the tray for", Media.LIFE_KEY, listOf("15 min", "1 hour", "6 hours", "24 hours"), Media.LIFE_DEFAULT)
+        sub("Folders to leave out (one per line)")
+        val skipBox = EditText(this)
+        skipBox.setText(Media.skipText(prefs))
+        skipBox.hint = "for example:\nWhatsApp Images\nDownload/Private"
+        skipBox.minLines = 3
+        skipBox.gravity = Gravity.TOP or Gravity.START
+        skipBox.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        skipBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: Editable?) { Media.setSkipText(prefs, e?.toString() ?: "") }   // saved with every letter
+        })
+        card?.addView(skipBox, lp(2, 4))
+        note("A name without a slash (WhatsApp Images) leaves out every folder with that name. With slashes (Download/WhatsApp) it leaves out that folder and the folders inside it. You can also long-press a picture in the clipboard plate and choose Hide folder. Delete the line to bring a folder back.")
         setContentView(sv)
         padForSystemBars(sv)   // targetSdk 36: screens are drawn edge to edge, keep the content clear of the navigation bar
     }
 
-    private fun mediaPerm() =
-        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-
-    private fun requestPerm(p: String) {
-        if (Build.VERSION.SDK_INT >= 23) requestPermissions(arrayOf(p), 1)
-    }
+    // CHANGE [16 Dec 2026, Android 6 - latest] WHAT: one request for a whole list of permissions (the photo permission has two names on
+    // Android 14+, see Media.wanted()). minSdk is 23, so requestPermissions always exists (OLD: requestPerm(p) with an "if SDK >= 23" test).
+    private fun requestPerms(p: Array<String>) { requestPermissions(p, 1) }
 
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
@@ -348,7 +368,11 @@ class SettingsActivity : Activity() {
     }
 
     private fun updateStatus() {
-        s4.text = if (granted(mediaPerm())) "✓ Screenshots allowed" else "Screenshots not allowed yet"
+        s4.text = when {
+            Media.hasFull(this) -> "✓ Pictures allowed"
+            Media.isPartial(this) -> "Android shares only the photos you picked (Android 14+). Tap the button and choose Allow all, or pictures from other folders cannot show."
+            else -> "Pictures not allowed yet"
+        }
         // OWNER CHOICE [15 Dec 2026]: the status lines no longer mention "the place you chose" (that extra saving is gone).
         s5.text = if (Backup.canAuto(this)) "✓ File saved automatically at AnyApps/AnyBoard/anyboard_pins.txt"
                   else "Not safe from uninstall yet: allow file access."

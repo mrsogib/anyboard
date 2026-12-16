@@ -11,13 +11,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.util.Log
@@ -74,6 +78,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var sugg: List<String> = emptyList()   // exactly 3 slots (left, MIDDLE = best guess, right) or empty
     private var swipeBest: String? = null
     private var suggestOk = true
+    // NEW [16 Dec 2026, R22] the emojis (at most 3) that match the word being typed / just finished; filled by refreshSugg, drawn by refreshBar
+    private var emojiHint: List<String> = emptyList()
     private val clips = ArrayList<Clip>()
     private var viewMode = 0 // 0 keys, 1 clipboard, 2 menu, 3 text editing, 4 resize, 5 voice, 7 emoji
     private var selMode = false
@@ -126,6 +132,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     /** Rounded-rectangle background; the radius is in dp. (One shared helper: [roundedBg] also serves the key view.) */
     private fun rr(color: Int, r: Float = 12f): GradientDrawable = roundedBg(color, r * dm.density)
+
+    /**
+     * NEW [16 Dec 2026] OWNER REQUIREMENT [R21] (README): the pop-up menus (language selection on long-press Space, and the Paste / Pin /
+     * Delete menu on a clipboard item) have a clear 2 dp border in the accent colour around their normal pop-up colour, so they stand
+     * out from the keys and the plate behind them in every theme. Before, they had only a fill that was almost the keyboard colour.
+     * Do not remove the border or make it fainter without asking the owner.
+     */
+    private fun popupBg(radius: Float): GradientDrawable {
+        val g = roundedBg(pal.pop, radius * dm.density)
+        g.setStroke(maxOf(2, dp(2)), pal.accent)
+        return g
+    }
 
     private val ICON = mapOf(
         "edit" to Icons.IBEAM, "clip" to Icons.CLIP, "float" to Icons.FLOAT,
@@ -313,7 +331,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun makePal(): Pal {
         val night = isNight()
-        val lvl = prefs.i("contrast", 1).coerceIn(0, 2)
+        val lvl = prefs.i("contrast", DEF_CONTRAST).coerceIn(0, 2)
         val white = 0xFFFFFFFF.toInt()
         val black = 0xFF000000.toInt()
         val bg: Int
@@ -356,7 +374,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun buildSig(): String {
         val night = isNight()
         return listOf(
-            prefs.floating, prefs.oneHand, isAmoled(), prefs.i("contrast", 1), prefs.i("gapi", 1), prefs.height, numRowOn(),
+            prefs.floating, prefs.oneHand, isAmoled(), prefs.i("contrast", DEF_CONTRAST), prefs.i("gapi", DEF_KEY_GAP), prefs.height, numRowOn(),
             dm.widthPixels, dm.heightPixels,
             prefs.preview, prefs.vibrate, prefs.vibStrength, prefs.sound, prefs.soundStrength, night, prefs.s("tb_order", ""),
             prefs.barDp, prefs.followSystem, prefs.appTheme,
@@ -457,7 +475,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         k.soundOn = prefs.sound
         k.soundStrength = prefs.soundStrength
         k.bottomPad = if (floating) 0 else barPx   // floating: the grip row below is that row
-        k.inset = floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", 1).coerceIn(0, 2)]
+        k.inset = floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", DEF_KEY_GAP).coerceIn(0, 2)]
         kv = k
         val b = LinearLayout(this)
         b.orientation = LinearLayout.HORIZONTAL
@@ -864,6 +882,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 }
                 b.addView(tv, ll(0, -1, 1f))
             }
+            // NEW [16 Dec 2026, R22] emoji hints sit after the three word suggestions (they never take a word's place)
+            emojiHint.forEach { b.addView(emojiChip(it), mgn(ll(dp(36), -1), 2)) }
             // Gboard-style arrow: opens a list of 5-10 more matches for the word being typed (only when there are some)
             if (viewMode == 8 || (suggestOk && page == 0 && sugg[1].isNotEmpty())) {   // cheap check: the list itself is built only when opened
                 val arrow = FrameLayout(this)
@@ -911,6 +931,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 chips++
             }
             if (chips > 0) b.addView(View(this), ll(0, -1, 1f))
+        }
+        // NEW [16 Dec 2026, R22] right after a finished word that has emoji hints, the hints take the place of the toolbar icons until the
+        // next letter is typed (the icons come back then). Only on the keys plate (viewMode 0) and when no clipboard chip is shown.
+        if (chips == 0 && viewMode == 0 && emojiHint.isNotEmpty()) {
+            b.addView(View(this), ll(0, -1, 1f))
+            emojiHint.forEach { b.addView(emojiChip(it), mgn(ll(dp(44), -1), 2)) }
+            b.addView(View(this), ll(0, -1, 1f))
+            chips = emojiHint.size
         }
         if (chips == 0) {
             val shown = prefs.order().filter { id -> prefs.opt("tb", id) && !(id == "resize" && prefs.floating) }
@@ -1006,8 +1034,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         menu?.dismiss()
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.background = rr(pal.pop, 18f)
-        col.setPadding(dp(4), dp(4), dp(4), dp(4))
+        col.background = popupBg(18f)   // [R21] visible border (OLD: rr(pal.pop, 18f))
+        col.setPadding(dp(5), dp(5), dp(5), dp(5))
         // OWNER REQUIREMENT [R10]: a thin divider line between the options of this popup (not before the first one).
         fun item(t: String, on: Boolean, a: () -> Unit) {
             if (col.childCount > 0) {
@@ -1847,6 +1875,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // ---- emoji: one plain plate (no names); its cross is Backspace
+    // CHANGE [16 Dec 2026, Android 6 - latest] WHAT: only the emojis this phone can really draw are offered. WHY: the list holds emojis from
+    //  Unicode 10 / 11 / 12 (for example the yawning face and the pinching hand); an Android 6 - 10 phone has no picture for them and shows an
+    //  empty box instead. Paint.hasGlyph (API 23 = our minSdk) asks the system font. WHEN: the first time the emoji plate opens; the answer
+    //  is kept. If the phone answers "none" the whole list is shown (OLD: Emoji.all, always).
+    private val emojiShown: List<String> by lazy {
+        val p = Paint()
+        val ok = Emoji.all.filter { try { p.hasGlyph(it) } catch (t: Throwable) { true } }
+        if (ok.isEmpty()) Emoji.all else ok
+    }
+
     private fun emojiView(): View {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
@@ -1862,7 +1900,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val grid = LinearLayout(this)
         grid.orientation = LinearLayout.VERTICAL
         sv.addView(grid)
-        val list = Emoji.all
+        val list = emojiShown
         var i = 0
         while (i < list.size) {
             val r = LinearLayout(this)
@@ -1922,11 +1960,20 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     //        Copied TEXT keeps its 6 hours. Pinned pictures stay until unpinned.
     //  WHY:  the owner wants the screenshot tray short and fresh.
     //  WHEN: when the keyboard loads / saves clips and every time the clipboard plate is drawn.
-    private fun shotLife() = 60L * 60L * 1000L
-    private val SHOT_MAX = 5
-    /** How long an UNPINNED item is kept: 60 minutes for a picture, 6 hours for text. */
+    // CHANGE [16 Dec 2026, owner request: recent pictures from ANY folder] (README R13 + R18)
+    //  WHAT: the tray shows the newest pictures of every folder (screenshots, camera photos, downloads ...), at most 10 (was: only
+    //        screenshots, at most 5). How long they stay is now a Settings choice (15 min / 1 hour / 6 hours / 24 hours), default
+    //        1 hour = the old rule. Folders the owner leaves out (Settings, or "Hide folder" in the tray menu) are never shown.
+    //  WHY:  the owner wants freshly downloaded and captured pictures in the clipboard plate too, whatever folder they are in.
+    //  WHEN: every time the clipboard plate is drawn. The small chip above the keys is NOT changed: it still offers only a fresh
+    //        screenshot (last 15 minutes). (OLD: shotLife() = 60 minutes fixed, SHOT_MAX = 5, screenshots only.)
+    private fun shotLife() = Media.lifeMinutes(prefs) * 60L * 1000L
+    private val SHOT_MAX = 10
+    /** How long an UNPINNED item is kept: the picture time of Settings (default 60 minutes) for a picture, 6 hours for text. */
     private fun lifeOf(c: Clip) = if (c.kind == 1) shotLife() else sixHours()
-    private val shotTimes = HashMap<String, Long>()   // screenshot uri -> time it was added (seconds since 1970), see recentShots
+    private val shotTimes = HashMap<String, Long>()   // picture uri -> time it was added (seconds since 1970), see recentShots
+    private val shotFolders = java.util.concurrent.ConcurrentHashMap<String, String>()   // picture uri -> its folder ("DCIM/Camera"), for "Hide folder"
+    private val shotTurn = java.util.concurrent.ConcurrentHashMap<String, Int>()          // picture uri -> degrees a camera photo must be turned
 
     private fun loadClips() {
         clips.clear()
@@ -2091,33 +2138,24 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (t.isNotEmpty()) typeRaw(t)
     }
 
-    private fun mediaPerm() =
-        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+    // CHANGE [16 Dec 2026, Android 6 - latest] WHAT: the photo permission question is answered by Media.kt (Android 6-12 READ_EXTERNAL_STORAGE,
+    //        13 READ_MEDIA_IMAGES, 14+ also "selected photos only"). WHY: before, Android 14's "selected photos only" counted as "not
+    //        allowed", so the tray said "allow" although the user had answered. (OLD: checkSelfPermission(READ_MEDIA_IMAGES or READ_EXTERNAL_STORAGE).)
+    private fun hasMediaPerm() = Media.hasAny(this)
 
-    private fun hasMediaPerm() = checkSelfPermission(mediaPerm()) == PackageManager.PERMISSION_GRANTED
-
-    private fun recentShots(minutes: Int, limit: Int): List<String> {
+    /**
+     * The newest pictures of the last [minutes] minutes as content:// addresses, newest first. [screenshotsOnly] = the little chip
+     * above the keys; false = the tray of the clipboard plate: ANY folder except the ones the owner left out (OWNER REQUIREMENT
+     * [R18], see Media.recent). Remembers each picture's time, folder and turn for the age check, "Hide folder" and the thumbnail.
+     */
+    private fun recentShots(minutes: Int, limit: Int, screenshotsOnly: Boolean = true): List<String> {
         val out = ArrayList<String>()
-        try {
-            val since = System.currentTimeMillis() / 1000 - minutes * 60L
-            val uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            var sel = "${MediaStore.Images.Media.DATE_ADDED} >= ? AND (${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?"
-            val args = arrayListOf(since.toString(), "screenshot%")
-            if (Build.VERSION.SDK_INT >= 29) {
-                sel += " OR ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
-                args.add("%Screenshots/%")
-            }
-            sel += ")"
-            contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED), sel, args.toTypedArray(), "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
-                var n = 0
-                while (c.moveToNext() && n < limit) {
-                    val u = ContentUris.withAppendedId(uri, c.getLong(0)).toString()
-                    out.add(u)
-                    synchronized(shotTimes) { shotTimes[u] = c.getLong(1) }   // CHANGE [14 Dec 2026]: remember the age of each picture
-                    n++
-                }
-            }
-        } catch (e: Exception) { Log.w("AnyBoard", "recentShots failed", e) }
+        for (p in Media.recent(this, minutes, limit, screenshotsOnly, Media.skipList(prefs))) {
+            out.add(p.uri)
+            synchronized(shotTimes) { shotTimes[p.uri] = p.added }
+            shotFolders[p.uri] = p.folder
+            shotTurn[p.uri] = p.rotation
+        }
         return out
     }
 
@@ -2151,7 +2189,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 while (o.outWidth / (s * 2) >= 240 && o.outHeight / (s * 2) >= 240) s *= 2
                 val o2 = BitmapFactory.Options()
                 o2.inSampleSize = s
-                val bm = openSrc(src, isFile)?.use { BitmapFactory.decodeStream(it, null, o2) }
+                val raw = openSrc(src, isFile)?.use { BitmapFactory.decodeStream(it, null, o2) }
+                // CHANGE [16 Dec 2026, camera photos] WHAT: the thumbnail is turned upright. WHY: BitmapFactory ignores the turn stored in
+                // a camera photo, so portrait photos showed sideways in the tray (screenshots have no turn, so this never showed before).
+                // WHEN: every thumbnail. A gallery picture uses the turn the gallery reports (shotTurn); a pinned picture reads its own file.
+                val bm = if (raw != null) turned(raw, if (isFile) exifDegrees(src) else (shotTurn[src] ?: 0)) else null
                 if (bm != null) rh.post {
                     thumbCache[src] = bm
                     if (iv.tag == src) iv.setImageBitmap(bm)
@@ -2161,6 +2203,24 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }
         }
     }
+
+    private fun turned(bm: Bitmap, deg: Int): Bitmap {
+        if (deg % 360 == 0) return bm
+        return try {
+            val m = Matrix()
+            m.postRotate(deg.toFloat())
+            Bitmap.createBitmap(bm, 0, 0, bm.width, bm.height, m, true)
+        } catch (t: Throwable) { bm }
+    }
+
+    private fun exifDegrees(path: String): Int = try {
+        when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+    } catch (t: Throwable) { 0 }
 
     /** Decode only the image-tray cells that are on screen (plus one cell each side), so a long tray costs nothing extra. */
     private fun loadVisibleThumbs(hs: HorizontalScrollView, row: LinearLayout) {
@@ -2226,7 +2286,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // Small popup BESIDE the pressed item: Paste / Pin / Delete / Select. It holds no text of its own.
-    private fun itemMenu(anchor: View, pinned: Boolean, onPaste: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onSelect: (() -> Unit)?): PopupWindow? {
+    private fun itemMenu(anchor: View, pinned: Boolean, onPaste: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onSelect: (() -> Unit)?,
+                         extra: Pair<String, () -> Unit>? = null): PopupWindow? {
         closeMenu()
         val loc = IntArray(2)
         anchor.getLocationInWindow(loc)
@@ -2235,8 +2296,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val right = roomRight >= roomLeft
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.background = rr(pal.pop, 14f)
-        col.setPadding(dp(3), dp(3), dp(3), dp(3))
+        col.background = popupBg(14f)   // [R21] visible border (OLD: rr(pal.pop, 14f))
+        col.setPadding(dp(4), dp(4), dp(4), dp(4))
         fun item(t: String, a: () -> Unit) {
             val tv = TextView(this)
             tv.text = t
@@ -2250,6 +2311,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         item(if (pinned) "Unpin" else "Pin") { onPin() }
         item("Delete") { onDelete() }
         if (onSelect != null) item("Select") { onSelect() }
+        if (extra != null) item(extra.first) { extra.second() }   // [R18] "Hide folder ..." on a picture of the tray
         col.measure(View.MeasureSpec.makeMeasureSpec(dp(220), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST))
         val w = maxOf(col.measuredWidth, dp(96))
         val h = col.measuredHeight
@@ -2360,10 +2422,29 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }, onDelete = {
                 if (c != null) deleteClip(c) else hiddenShots.add(src)
                 renderBody()
-            }, onSelect = if (c != null) ({ startSel(c) }) else null)
+            }, onSelect = if (c != null) ({ startSel(c) }) else null, extra = hideFolderAction(src, c))
             true
         }
         return f
+    }
+
+    /**
+     * OWNER REQUIREMENT [R18]: long-press a picture of the tray (one that is not pinned) -> "Hide folder ...": that folder is added to
+     * the left-out list of Settings and its pictures disappear from the tray at once. Settings > Pictures in the clipboard shows the
+     * list and brings a folder back (delete its line).
+     */
+    private fun hideFolderAction(src: String, c: Clip?): Pair<String, () -> Unit>? {
+        if (c != null) return null
+        val f = shotFolders[src] ?: return null
+        if (f.isEmpty()) return null
+        val name = f.trim('/').substringAfterLast('/')
+        return Pair<String, () -> Unit>("Hide folder \"$name\"", {
+            Media.addSkip(prefs, f)
+            liveShots = liveShots.filter { shotFolders[it] != f }   // gone from the tray at once ...
+            liveShotsAt = 0L                                          // ... and the next lookup runs again
+            toast("\"$f\" is left out. Settings > Pictures in the clipboard brings it back.")
+            renderBody()
+        })
     }
 
     // Cards are at most two thirds of the plate high. A long press opens the popup and makes this card's text scrollable.
@@ -2481,9 +2562,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         //  WHAT: the live list is cut by age (60 min) at the moment it is drawn, and to at most SHOT_MAX - (unpinned pictures already shown).
         //  WHY:  the list was remembered in memory and drawn as it was, so screenshots that had passed their time still showed until
         //        the background lookup came back (and a lookup that found nothing never removed them).
+        val skipFolders = Media.skipList(prefs)   // [R18] a folder left out in Settings stops showing at once, also without a new lookup
         fun freshLive(l: List<String>): List<String> {
             val nowS = System.currentTimeMillis() / 1000
             return l.filter { it !in hiddenShots && !pinnedPaths.contains(shotPaths[it] ?: "") &&
+                    !Media.isSkipped(shotFolders[it] ?: "", skipFolders) &&
                     (synchronized(shotTimes) { shotTimes[it] } ?: 0L) >= nowS - shotLife() / 1000 }.take((SHOT_MAX - unpinnedImgs).coerceAtLeast(0))
         }
         if (liveShots.isNotEmpty()) fillLive(freshLive(liveShots))   // OLD: fillLive(liveShots.filter { not hidden, not pinned })
@@ -2494,7 +2577,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 15000L) {
             liveBusy = true
             Thread {
-                val found = try { recentShots((shotLife() / 60000L).toInt(), SHOT_MAX) } catch (t: Throwable) { emptyList() }   // [R13] 60 minutes, at most 5 (OLD: 6 hours, 10)
+                val found = try { recentShots((shotLife() / 60000L).toInt(), SHOT_MAX, false) } catch (t: Throwable) { emptyList() }   // [R13] [R18] every folder, at most 10, the time of Settings (OLD: screenshots only, 60 min, 5)
                 // the file path of each picture, to hide a screenshot that is already pinned
                 val paths = HashMap<String, String>()
                 found.forEach { u -> pathOf(u)?.let { paths[u] = it } }
@@ -2517,8 +2600,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 }
             }.start()
         }
-        if (!hasMediaPerm()) {
-            val a = textTile("Tap to allow screenshots here", pal.key)
+        // [R18] Android 14+ "selected photos only" lets the keyboard see just the photos that were picked, so "any folder" needs all photos
+        if (!hasMediaPerm() || Media.isPartial(this)) {
+            val a = textTile(if (hasMediaPerm()) "Android shares only the photos you picked. Tap to allow all photos" else "Tap to allow recent pictures here", pal.key)
             a.setPadding(dp(8), dp(6), dp(8), dp(6))
             a.setOnClickListener {
                 startActivity(Intent(this, PermActivity::class.java).putExtra("kind", "media").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -2847,7 +2931,77 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 }
             }
         }
-        if (n != sugg) { sugg = n; refreshBar() }
+        // NEW [16 Dec 2026, R22] the emoji hint is worked out together with the suggestions (same 60 ms delay, same off-switches), and the bar
+        // is rebuilt when EITHER of them changed.
+        val hint = if (suggestOk && page == 0 && prefs.emojiSuggest) emojiHintsNow() else emptyList()
+        if (n != sugg || hint != emojiHint) { sugg = n; emojiHint = hint; refreshBar() }
+    }
+
+    /**
+     * NEW [16 Dec 2026] OWNER REQUIREMENT [R22] (README): emojis that fit the word the user is typing, taken from the keyboard's own emoji
+     * list (Emoji.suggest). Two moments:
+     *   1. the cursor is at the END of a word being typed (happy|)   -> emojis for that word, shown next to the suggestions
+     *   2. a space was just typed after a finished word (happy |)    -> emojis for that word, shown instead of the toolbar icons
+     * Nothing is suggested when the cursor is in the middle of a word, in a password / number / web field (suggestOk), on the symbol plate,
+     * or when the switch in Settings is off. Only emojis this phone can draw are offered (emojiShown, the same filter as the emoji plate).
+     */
+    private fun emojiHintsNow(): List<String> {
+        val typing = curWord()
+        val w: String
+        val finished = typing.isEmpty()   // true = the word was finished by a space (only STRONG words suggest then, see Emoji.suggest)
+        if (typing.isNotEmpty()) {
+            if (wordAfter().isNotEmpty()) return emptyList()   // cursor inside a word: the word is not finished
+            w = typing
+        } else {
+            if (mode == Layouts.AVRO && buf.isNotEmpty()) return emptyList()
+            val t = currentInputConnection?.getTextBeforeCursor(40, 0)?.toString() ?: return emptyList()
+            val trimmed = t.trimEnd(' ')
+            if (trimmed.length == t.length || trimmed.isEmpty()) return emptyList()   // only right after a space
+            w = trimmed.takeLastWhile { isWordChar(it) }
+        }
+        if (w.isEmpty()) return emptyList()
+        return Emoji.suggest(w, finished).filter { it in emojiShown }
+    }
+
+    /** A little rounded button with one emoji for the suggestion bar. */
+    private fun emojiChip(e: String): TextView {
+        val tv = TextView(this)
+        tv.text = e
+        tv.textSize = 20f
+        tv.gravity = Gravity.CENTER
+        tv.setSingleLine()
+        tv.background = rr(pal.key, 14f)
+        suggTap(tv) { pickEmoji(e) }
+        return tv
+    }
+
+    /**
+     * The same touch rule as the three suggestion cells (see refreshBar, CHANGE [14 Dec 2026]): the action runs when the finger LIFTS inside
+     * the view, and the bar is not rebuilt while a finger is down on it, so a rebuild can never remove the touched button and lose the tap.
+     */
+    private fun suggTap(v: View, act: () -> Unit) {
+        v.setOnTouchListener { x, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { suggDownAt = SystemClock.uptimeMillis(); x.isPressed = true }
+                MotionEvent.ACTION_UP -> {
+                    x.isPressed = false
+                    val inside = e.x >= 0f && e.x <= x.width && e.y >= 0f && e.y <= x.height
+                    suggDownAt = 0L
+                    if (inside) act() else if (barDirty) refreshBar()
+                }
+                MotionEvent.ACTION_CANCEL -> { x.isPressed = false; suggDownAt = 0L; if (barDirty) refreshBar() }
+            }
+            true
+        }
+    }
+
+    /** Tap on an emoji hint: the word stays, the emoji follows it after a space (and a space after the emoji), like Gboard. */
+    private fun pickEmoji(e: String) {
+        val ic = currentInputConnection ?: return
+        flushAvro()   // Avro: the letters typed so far become the Bangla word first
+        val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        val lead = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+        typeRaw("$lead$e ")
     }
 
     private fun pick(s: String) {

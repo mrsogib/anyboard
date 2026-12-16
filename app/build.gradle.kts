@@ -24,6 +24,9 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.anyapps.anyboard"
+        // OWNER REQUIREMENT [R19] (README, "Protected requirements"): the app must work from Android 6.0 (API 23) up to the newest Android.
+        // Do not raise minSdk, and do not call an Android function that is newer than API 23 without an `if (Build.VERSION.SDK_INT >= n)`
+        // guard (the lint step of the workflow reports every such call). Ask the owner first.
         minSdk = 23
         targetSdk = 36
         versionCode = buildRunNumber ?: 3
@@ -49,6 +52,19 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    // ADDED [16 Dec 2026, "works from Android 6 to the newest"]: Android Lint, part of the Android Gradle plugin (a build tool on the build
+    // machine, NOT a library inside the app, so the "no extra libraries" rule is kept). The GitHub workflow runs `gradle lintDebug` after the
+    // build and uploads the report. Only the API-level checks are on: NewApi = a call that exists only on an Android newer than minSdk 23 and is
+    // not inside an `if (Build.VERSION.SDK_INT >= n)`; InlinedApi = the same for constants; ObsoleteSdkInt = a version test that minSdk 23 already
+    // makes pointless. abortOnError = false: a finding never stops the APK build, it is only reported. The code cannot be run on an old phone
+    // here, so this report is the machine check of every API level between 23 and 36.
+    lint {
+        abortOnError = false
+        checkOnly += setOf("NewApi", "InlinedApi", "ObsoleteSdkInt")
+        htmlReport = true
+        xmlReport = true
+        textReport = false
     }
 }
 // Kotlin 2.2 removed the old kotlinOptions { } block; this is its replacement.

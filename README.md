@@ -2,9 +2,9 @@
 
 A custom Android keyboard (IME) written in Kotlin, no third-party dependencies. Made for people who type English and Bangla every day: a Gboard-style toolbar and menu, full control over layouts, dictionary and editing tools.
 
-- Package `com.anyapps.anyboard`, minSdk 23, targetSdk 34, version 0.3
+- Package `com.anyapps.anyboard`, minSdk 23 (Android 6.0), compileSdk / targetSdk 36 (Android 16), runs on every Android from 6.0 to the newest (R19, "Android versions" below), version 0.3
 - All icons are drawn with Canvas (`Icons.kt`), there are no image assets.
-- Builds: GitHub Actions (`.github/workflows/build.yml`) on every push or by hand: a signed release AAB (Google Play) and a signed release APK (install on the phone); without the signing secrets a debug APK instead.
+- Builds: GitHub Actions (`.github/workflows/build.yml`) on every push or by hand: one debug APK (`AnyBoard-debug-apk`) and an Android Lint report of the API-level checks (`AnyBoard-lint-report`). The signed release / AAB steps are switched off (see "Release signing").
 
 ---
 
@@ -24,7 +24,7 @@ Also protected: anything whose comment says "on purpose" or "not a bug" (for exa
 
 | # | Requirement | Where |
 |---|---|---|
-| R1 | **Symbols.** The symbol plate (3rd row `~ : ; √ _ - = + [ ]`, 4th row `" ' ° © \ < > / ?` + backspace, extras such as `× ★`, `№`, `∞ ‰`, `↑ ← ↓ →`, `$` / `৳` behind their keys) and the symbols behind the letter keys (`Layouts.SYM`: q..p and a..l follow the plate by position; `∆ { }` on j k l; `\ / ?` on v b m) keep exactly these positions. A symbol is not added behind a second letter key. Avro and Bijoy (plain and shifted) read the same table through their `hint` letter. (15 Dec 2026, owner request: `≤` is behind `<`, `≥` behind `>`, `π` behind `√`, `µ` behind `°`; no key added or removed.) | `Layouts.kt` |
+| R1 | **Symbols.** The symbol plate (3rd row `~ : ; √ _ - = + [ ]`, 4th row `" ' ° © \ < > / ?` + backspace, extras such as `× ★`, `№`, `∞ ‰`, `↑ ← ↓ →`, `$` / `৳` behind their keys) and the symbols behind the letter keys (`Layouts.SYM`: q..p and a..l follow the plate by position; `∆ { }` on j k l; `\ / ?` on v b m) keep exactly these positions. A symbol is not added behind a second letter key. Avro and Bijoy (plain and shifted) read the same table through their `hint` letter. The maths signs are on the symbol plate (long-press `<` = `≤`, `>` = `≥`, `√` = `π`, `°` = `µ`) and also behind the `c` key (`≤ ≥ π µ`). (15 Dec 2026, owner request: `≤` is behind `<`, `≥` behind `>`, `π` behind `√`, `µ` behind `°`; no key added or removed.) | `Layouts.kt` |
 | R2 | **Digit keys** keep their long-press fractions and superscripts (`NUMALT`). | `Layouts.kt` |
 | R3 | **Bijoy follows the basic hardware Bijoy keyboard layout.** The shifted Bijoy plate carries the same long-press symbols as the English key at that position. | `Layouts.kt` (`BJ1..BJ3`, `bijoyKey`) |
 | R4 | **Key map (tricky letters list), Avro / Bijoy tabs:** the active tab is clearly visible (solid blue, white bold text). The inactive tab keeps the plain default button look. | `KeyMapActivity.kt` |
@@ -36,10 +36,15 @@ Also protected: anything whose comment says "on purpose" or "not a bug" (for exa
 | R10 | **Language popup** (long-press Space): a divider line between its options. | `AnyBoardService.onSpaceHold` |
 | R11 | **Select plate columns:** joystick, then column A (Backspace on top, Select all at the bottom, nothing between), then column B (Cut, Copy, Paste). Column A sits right beside column B, not at the far left. Three rows each, so nothing is squeezed or wrapped; the joystick gave up a little width for them. | `AnyBoardService.editView` |
 | R12 | **Clipboard text cards fill their whole column** (half the plate) for short and long text alike. The pin badge is small (about 2/3 of the first size). | `AnyBoardService.card`, `clipView`, `thumbCell` |
-| R13 | **Screenshots in the clipboard are only those of the last 60 minutes, at most 5** (changed 14 Dec 2026 on the owner's request; was 6 hours / 10). The age is checked again every time the plate is drawn, so an expired screenshot never stays visible. Pinned pictures stay until unpinned. Copied text still keeps 6 hours. | `AnyBoardService.clipView` (`recentShots`, `freshLive`, `shotLife`, `SHOT_MAX`) |
+| R13 | **Pictures in the clipboard tray are fresh and limited** (changed 16 Dec 2026 on the owner's request; before: screenshots only, 60 minutes, at most 5). The tray shows at most **10** pictures, each only for the time chosen in Settings > Pictures in the clipboard (15 min / **1 hour** default / 6 hours / 24 hours). The age is checked again every time the plate is drawn, so an expired picture never stays visible. Pinned pictures stay until unpinned. Copied text still keeps 6 hours. | `AnyBoardService.clipView` (`recentShots`, `freshLive`, `shotLife`, `SHOT_MAX`), `Media.lifeMinutes` |
 | R14 | **Toolbar icons:** the Clipboard and Select icons are a bit wider than the others, the three lines inside the clipboard are centred, and every icon is sized from its button (`min(width, height)`), so it follows the toolbar height. The Float icon stays as it is. | `Icons.kt` (`CLIP`, `IBEAM`, `IconView`) |
 | R15 | **Digits 1-0 have long-press symbols on the number row and on the symbol plate**, in English, Avro and Bijoy; 0 gives `⁰ ⁿ ∅ °`. In the Bangla modes the Latin digit comes first. | `Layouts.NUMALT` |
 | R17 | **Suggestions read the WHOLE word.** With the cursor inside a word, the suggestion bar and the arrow list use the letters on both sides of the cursor, and picking a suggestion replaces the whole word (the right part is not left behind and no stray space cuts it off). A space is added after the picked word unless the next character is already a space / new line or a closing mark (. , ; : ! ? ) ] } " ' ।) — changed on owner request, because some apps report a hidden character after the cursor. | `AnyBoardService.curWord`, `wordAfter`, `pick` |
+| R18 | **Recent pictures from ANY folder** (owner request 16 Dec 2026): the tray shows the newest pictures wherever they are (screenshots, camera photos, downloads, chat-app folders), not only screenshots. A folder the owner leaves out on purpose is never read: Settings > Pictures in the clipboard (one folder per line; a name without a slash leaves out every folder with that name, a path with slashes that folder and the ones inside), or long-press a picture of the tray > "Hide folder ...". The small chip above the keys is unchanged: it still offers only a screenshot of the last 15 minutes. Camera photos are shown upright (turn read from the gallery / the file). | `Media.kt` (`recent`, `isSkipped`, `addSkip`), `AnyBoardService.recentShots`, `hideFolderAction`, `thumbCell`, `SettingsActivity` section 10 |
+| R19 | **Android 6.0 (API 23) up to the newest Android.** `minSdk` stays 23. Nothing newer than API 23 is called without an `if (Build.VERSION.SDK_INT >= n)` guard (list: "Android versions" below). The workflow runs Android Lint (NewApi, InlinedApi, ObsoleteSdkInt) and uploads the report; a finding there is a bug to fix, not to silence. No library may be added to get a newer function (the "no extra libraries" owner rule). | `app/build.gradle.kts` (`minSdk`, `lint`), `build.yml`, every `SDK_INT` guard |
+| R20 | **Default settings = the owner's own settings** (screenshots 16 Dec 2026). A fresh install starts with: toolbar Float, One-handed, Clipboard, Select (this order); menu items Theme (AMOLED), Key map / learn, Settings; vibration on, 50 %; key sound on, 15 %; follow the phone's colours on, in-app theme Dark, pure black off; contrast of Shift / Backspace / Enter / ?123 High; space between keys Normal; keyboard height 92 %; bar height 40 dp. They apply only to a setting that was never saved, so a phone that already changed something keeps its value. | `Prefs.kt` (`TOOLBAR_DEFAULT`, `MENU_DEFAULT`, `ORDER_DEFAULT`, `DEF_*`), read by `SettingsActivity` and `AnyBoardService` |
+| R21 | **The two pop-up menus have a clear border:** the language selection (long-press Space) and the Paste / Pin / Delete menu of a clipboard item (2 dp, accent colour, around the normal pop-up colour) so they stand out in every theme. | `AnyBoardService.popupBg`, `onSpaceHold`, `itemMenu` |
+| R22 | **Emoji suggestions.** A typed or just-finished word (happy, funny, love, sad, tired, angry, thanks, ok ... in English, Banglish and Bangla) shows up to 3 matching emojis, only from the keyboard's own emoji list: next to the 3 word suggestions while typing, or in place of the toolbar icons right after the space. Tap = the word stays, the emoji follows it. Switch: Settings > Typing > Emoji suggestions (on by default). Exact word match only; nothing in the middle of a word, in password / number / web fields or on the symbol plate. Two word lists: feeling / situation words (happy, funny, sad, angry ...) suggest while typing AND right after the space; everyday words (ok, yes, thanks, hi, next, night ...) suggest only while typing, so the toolbar icons are not hidden after every "ok ". | `Emoji.kt` (`HINTS`, `suggest`), `AnyBoardService.emojiHintsNow`, `emojiChip`, `pickEmoji`, `refreshBar` |
 | R16 | **Every letter key has symbols.** z x c n carry currencies `€ £ ¥ ₹ ¢`, typographic quotes `“ ” ‘ ’ „`, maths `≤ ≥ π µ` and `¿ ¡ § †`, shared by Avro and Bijoy. | `Layouts.SYM` |
 
 Earlier requests that must also stay (details in the sections below): toolbar 1.1 x the bottom row, `°` `√` `_` on the symbol plate (also Bijoy), wide cross key on the plate, floating mode with the regular key proportions, the Select plate layout (right column Backspace / Cut / Copy / Paste / Select all, joystick at 4/5 size), static top-left 4-square icon, learned-words file, pins file, large built-in dictionary with Banglish help.
@@ -67,8 +72,9 @@ Long-press Space for the language menu (English, Avro, Bijoy as enabled in Setti
 | `Dict.kt` | Built-in word lists plus ONE user file `anyboard_learned.txt` (`[English]` / `[Bangla]` sections; `typed = right`, a bare word = a correct word). Indexed lookups, auto-correct, learning |
 | `Avro.kt`, `KeyMap.kt`, `KeyMapActivity.kt` | Phonetic engine and the key map screen (R4) |
 | `Prefs.kt`, `SettingsActivity.kt`, `LearnedActivity.kt` | Settings and the learned-words editor |
+| `Media.kt` | Photo permission per Android version, the "recent pictures from any folder" lookup, the left-out folders (R18) |
 | `Store.kt`, `Backup.kt`, `PinProvider.kt` | Clipboard history, pinned items, backup file `AnyApps/AnyBoard/anyboard_pins.txt` (learned words: `AnyApps/AnyBoard/anyboard_learned.txt`), image sharing |
-| `VoiceActivity.kt`, `PermActivity.kt` | Voice fallback, photo-permission prompt |
+| `VoiceActivity.kt`, `PermActivity.kt` | Voice fallback, photo-permission prompt (asks for every name the running Android needs, in one request) |
 | `assets/` | `en_words.txt`, `bn_words.txt`, `en_autocorrect.txt`, `bn_autocorrect.txt` (seed of the learned-words file) |
 
 ## Keys and hold actions
@@ -87,9 +93,9 @@ Long-press Space for the language menu (English, Avro, Bijoy as enabled in Setti
 
 ## Clipboard rules
 
-- Text copies stay 6 hours (`sixHours()`), max 40 unpinned; pinned items stay until unpinned or deleted. Same text (ignoring `\r\n` and end spaces) is listed once and keeps its pin.
+- Text copies stay 6 hours (`sixHours()`), max 40 unpinned; pictures stay the time chosen in Settings (default 1 hour); pinned items stay until unpinned or deleted. Same text (ignoring `\r\n` and end spaces) is listed once and keeps its pin.
 - Unpinning an item re-adds it as a fresh copy (R7): text or picture, top of the list, forgotten after the normal 6 hours. Pictures are pinned by file path (nothing is copied).
-- Text cards sit in two columns (each under the shorter one) and fill their column (R12). Image tray: pinned pictures first, then unpinned pictures still inside their 6 hours, then up to 10 screenshots of the last 6 hours (R13; looked up in the background; only visible thumbnails are decoded).
+- Text cards sit in two columns (each under the shorter one) and fill their column (R12). Image tray: pinned pictures first, then unpinned pictures still inside their time, then the newest pictures of ANY folder up to 10 in all (R13, R18; looked up in the background; only visible thumbnails are decoded, downsized, and turned upright).
 - Clipboard capture runs from the service listener while AnyBoard is the active keyboard. Sensitive clips (API 33+) are skipped.
 
 ## Dictionary and typing
@@ -98,6 +104,14 @@ Long-press Space for the language menu (English, Avro, Bijoy as enabled in Setti
 - Learning: a fix from the suggestion bar, a tap on the typed (left) suggestion, Backspace right after an auto-correction, or the same unknown word typed 3 times (6 if it looks like a typo). Auto-correct never touches a mid-sentence Capitalised word or an ALL-CAPS word.
 - `word ,` becomes `word, `; a double space after a word becomes `. ` (not in password / e-mail / web-address fields). Backspace undoes an auto-correction.
 - Suggestion bar: the down arrow opens up to 10 more matches (`viewMode 8`, `moreView()`, R8).
+
+## Emoji suggestions (R22): what, how, why
+
+- **What:** while you type a word that names a feeling or a situation (happy, funny, love, sad, tired, angry, cool, sick, thanks, ok ...), the suggestion bar adds up to 3 small emoji buttons after the word suggestions. Right after you press Space they replace the toolbar icons until the next letter. Tapping one writes the emoji after the word (a space before it if needed, one after it).
+- **How:** `Emoji.HINTS` is a list of lines "words -> emojis". `Emoji.suggest(word)` looks the exact lower-case word up in an index built once from it, and keeps only emojis that exist in `Emoji.all` (the emoji plate), so a suggestion is always something you can also find on the plate. `AnyBoardService.emojiHintsNow()` finds the word (the word being typed when the cursor is at its end, or the word before the space just typed), asks `Emoji.suggest`, and keeps only emojis this phone can draw (`emojiShown`). `refreshSugg()` stores the result in `emojiHint` together with the word suggestions; `refreshBar()` draws it. The touch rule is the same as for the word cells (`suggTap`): the tap counts when the finger lifts, and the bar is not rebuilt under a finger.
+- **Why:** the owner wants Gboard-like emoji hints for feelings and situations, using only the emojis the board already has.
+- **Two lists (`HINTS` strong, `HINTS_WEAK` weak):** strong words may suggest right after the Space (they replace the toolbar icons until the next letter); weak words only while they are being typed. `Emoji.suggest(word, finished)` applies this.
+- **To change it:** add a word or an emoji to a line of `Emoji.HINTS` (an emoji that is not in `Emoji.all` is dropped by the code). Words are Bangla, Banglish (e.g. `khushi`, `bhalobasha`) and English; Avro and Bijoy give Bangla letters, so the Bangla words are what match there. Switch it off: Settings > Typing > Emoji suggestions.
 
 ## Pinned items file (`Backup.kt`)
 
@@ -115,10 +129,42 @@ A header line, then one block per pinned item. Text: `>>> TEXT <time>` until the
 
 ## Google Play notes (checked 14 Dec 2026 against Google's policy pages)
 - **Older Android:** the oldest supported Android is set by `minSdk = 23` (Android 6.0), not by `targetSdk`. Google says a high target level still lets an app run on older versions down to its minSdk. Google Play requires new apps and updates to target API 36 from 31 Aug 2026 (an extension to 1 Nov 2026 could be requested), so `targetSdk = 36` is the safe value; a LOW target would instead hide the app from newer phones.
-- **Permissions that Play restricts** (not changed here, no feature was touched): `MANAGE_EXTERNAL_STORAGE` (all files access; allowed for file managers, backup / restore apps and a few others; it needs an approved declaration form and Play may refuse it for a keyboard that only keeps its own backup file) and `READ_MEDIA_IMAGES` (needs a declaration; Play wants the photo picker instead; used here for the screenshot chip / tray). The signed APK from GitHub is not affected; for a Play upload these two may be questioned in review, so decide before the first upload.
+- **Permissions that Play restricts** (not changed here, no feature was touched): `MANAGE_EXTERNAL_STORAGE` (all files access; allowed for file managers, backup / restore apps and a few others; it needs an approved declaration form and Play may refuse it for a keyboard that only keeps its own backup file) and `READ_MEDIA_IMAGES` / `READ_MEDIA_VISUAL_USER_SELECTED` (need a declaration; Play wants the photo picker instead; used here for the screenshot chip and the picture tray, which now reads every folder, R18). The signed APK from GitHub is not affected; for a Play upload these two may be questioned in review, so decide before the first upload.
+
+## Default settings (R20) and pop-up borders (R21)
+
+- **Defaults:** all of them live in `Prefs.kt` (`TOOLBAR_DEFAULT`, `MENU_DEFAULT`, `ORDER_DEFAULT`, `DEF_*` constants) and are read by `Prefs`, `SettingsActivity` (slider / switch / radio start values) and `AnyBoardService` (contrast, key spacing), so the three cannot disagree. They are used only while a setting has never been saved: nothing is reset on a phone that already has its own values. Toolbar order in Settings follows `ORDER_DEFAULT`; the menu-plate order is unchanged.
+- **Borders:** `popupBg(radius)` gives the pop-up its normal colour plus a 2 dp accent-coloured outline; both pop-ups call it, so they look the same in light, dark and AMOLED themes.
+
+## Android versions (R19): 6.0 (API 23) to the newest
+
+`minSdk = 23`, `compileSdk = targetSdk = 36`. The app runs on every Android in between and on the newest (Android 17 / API 37 is a platform release, not a target here: its "targeting 37" changes do not apply until `targetSdk` is raised, and its changes for all apps (app memory limits, input-device changes) do not touch this app: thumbnails are decoded down to about 240 px and cached in a small list). What differs per version, and what the app does about it:
+
+| Android | What changes | What the app does |
+|---|---|---|
+| 6.0 (23) | Runtime permissions begin | The app asks (`requestPermissions`) for photo and file access; nothing is assumed granted. `Paint.hasGlyph` exists (used for emoji). |
+| 6.0 - 7.0 (23 - 24) | No `InputContentInfo` (API 25), no `ClipDescription.getExtras` (24 and the sensitive flag only 33) | `commitContent` only from API 25 (`insertImage` guard); otherwise the short "This app can't take pictures from the keyboard" message. The sensitive-clip check only from 33. |
+| 8.0 (26) | `VibrationEffect` | Guard in `KeyboardView.pulse`; older phones use `vibrate(ms)`. |
+| 9 (28) | `switchInputMethod` | Guard at the language switch. |
+| 10 (29) | Scoped storage; `RELATIVE_PATH` | `requestLegacyExternalStorage="true"` (manifest) keeps `AnyApps/AnyBoard/` file saving working on Android 10 only; the picture folder comes from `RELATIVE_PATH` (before: from the file path). |
+| 11+ (30+) | Scoped storage cannot be opted out; package visibility | Pins / learned files need "all files access" (`MANAGE_EXTERNAL_STORAGE`), otherwise they are kept in the app's own folder; `<queries>` for voice typing. |
+| 12 (31) | Dynamic system colours | Read only from 31, with a fallback. |
+| 13 (33) | `READ_MEDIA_IMAGES`; `READ_EXTERNAL_STORAGE` is no longer used | `Media.wanted()` picks the right name. |
+| 14 (34) | "Selected photos only" (`READ_MEDIA_VISUAL_USER_SELECTED`) | Declared and requested together; when only the picked photos are shared the tray and Settings say so and offer "Allow all photos" (`Media.isPartial`). |
+| 15 (35) | Edge-to-edge is forced for every window | The keyboard is lifted by the visible navigation bar (`tappableElement`), the Settings screens pad for the system bars. |
+| 16 (36) | Larger-screen and predictive-back changes | Nothing to do (no orientation lock, no custom back handling). |
+| 17 (37) | App memory limits (all apps) | Small thumbnails; no big caches. |
+
+Emoji: Android 6 - 10 phones cannot draw the newest emojis (they show an empty box). The emoji plate asks the system font (`Paint.hasGlyph`) and offers only the emojis it can draw (`emojiShown`).
+Checks: Android Lint runs in the workflow (`AnyBoard-lint-report`); the code was also scanned by hand for Java 8 library calls that crash below API 24 (`getOrDefault`, `removeIf`, `stream`, ...): none are used. **Not tested on a real Android 6 - 17 phone here**: please test on the oldest and newest phone you have.
 
 ## History
 
+- **16 Dec 2026 (second part, owner requests):** (1) R22 emoji suggestions (new `Emoji.HINTS` / `suggest`, bar chips, Settings switch). (2) R21 border on the language and clipboard pop-up menus. (3) R20 the owner's settings are now the defaults (toolbar order and items, menu items, sound on at 15 %, key spacing Normal, keyboard height 92 %, bar height 40 dp). (4) The maths signs `≤ ≥ π µ` were checked: they are on the symbol plate (`<`, `>`, `√`, `°` long-press) and behind `c`; no change was needed. Every changed place carries a `CHANGE / NEW [16 Dec 2026]` comment with what, how and why.
+- **16 Dec 2026 (works from Android 6 to the newest + pictures from any folder, `versionName` left at 0.3):**
+  - *Pictures (owner request, R13 changed, R18 new):* the clipboard tray now shows the newest pictures of ANY folder (camera, downloads, screenshots, chat apps), at most 10, for 15 min / 1 hour / 6 hours / 24 hours (Settings, default 1 hour), and the owner can leave folders out (Settings box, or long-press > "Hide folder"). New file `Media.kt`; `recentShots` calls it; camera photos are turned upright; the permission text is "recent pictures". The suggestion-bar chip is unchanged (screenshot, last 15 minutes).
+  - *Android 6 - latest (R19):* (1) Android 10: `requestLegacyExternalStorage` so the pins / learned files can be saved in `AnyApps/AnyBoard/` (before they silently went to the app's own folder there). (2) Android 14+: `READ_MEDIA_VISUAL_USER_SELECTED` declared and requested; "selected photos only" is detected and explained instead of showing "not allowed". (3) Old phones: emojis the system font cannot draw are not offered. (4) `Prefs.put` already saves Float / Long; `PermActivity` and Settings ask for the permission list of the running version. (5) Lint API-level check in the workflow. (6) This table, the comments (`CHANGE [16 Dec 2026 ...]`) and R19.
+  - *Not compiled or run here (no Kotlin compiler / Android SDK):* the first GitHub run is the compile test, the lint report is the API-level test.
 - **Earlier sessions:** toolbar height, `°` `√` `_` on the plate, wide cross key, floating proportions, landscape bottom row, Select joystick fixes, larger dictionary, learned-words file, Avro key map, bars that scale with the keyboard, menu / toolbar polish, pins file fixes.
 - **15 Dec 2026 (dynamic keyboard lift + GitHub warnings, `versionName` left at 0.3):**
   - *Lift:* the first fix used `navigationBars()`, which also reports the thin strip of gesture navigation and does not tell "hidden" apart well. It now uses `tappableElement()` (visible bar with buttons only): full bar height with 3-button navigation, 0 with gesture navigation, 0 while the bar is hidden with its down arrow, and it follows each change live (comment `CHANGE [15 Dec 2026, dynamic]` in `build()`). *Not testable here:* it depends on what the phone reports.
@@ -180,7 +226,9 @@ A header line, then one block per pinned item. Text: `>>> TEXT <time>` until the
 
 ## Known issues and risks
 
-- **Not compiled or run** in the environment where the latest changes were written (no Kotlin compiler): build with GitHub Actions and report any error.
+- **Not compiled or run** in the environment where the latest changes were written (no Kotlin compiler, no Android SDK): build with GitHub Actions and report any error; read the lint report for Android 6 problems.
+- **Android 14+ "selected photos only"** shows the keyboard only the photos the user picked; "any folder" then only covers those. Allow all photos in Settings > Pictures to get every folder.
+- Pictures: a file that is copied or restored into a folder gets the time it was ADDED to the gallery, so it counts as recent from that moment.
 - Home / End read at most 5,000 characters around the caret (a single line longer than that stops there).
 
 ## Build

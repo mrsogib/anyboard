@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- CHANGE [16 Dec 2026, Android 14+]: lets Android show "Allow all / Select photos" and tells the app when the user chose
+         "selected photos only" (then the keyboard sees only those photos, see Media.isPartial). Ignored below Android 14. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -16,7 +19,12 @@
         </intent>
     </queries>
 
+    <!-- CHANGE [16 Dec 2026, Android 10]: requestLegacyExternalStorage keeps the old file access on Android 10 (API 29) only. WHY: Android 10
+         is the one version where an app that targets 30 or higher is still allowed to opt out of "scoped storage"; without this the pins
+         file and the learned-words file could not be saved in AnyApps/AnyBoard/ on Android 10 (writes are refused). Android 6-9 have no
+         scoped storage; Android 11+ ignore this attribute and use all-files access (MANAGE_EXTERNAL_STORAGE). -->
     <application
+        android:requestLegacyExternalStorage="true"
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="AnyBoard"

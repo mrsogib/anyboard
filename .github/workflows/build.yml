@@ -79,3 +79,19 @@ jobs:
           name: AnyBoard-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # ADDED [16 Dec 2026, "works from Android 6 to the newest"]: Android Lint, API-level checks only (NewApi, InlinedApi, ObsoleteSdkInt: see the
+      # lint block in app/build.gradle.kts). It never fails the run (continue-on-error + abortOnError = false); read the uploaded report. A line there
+      # means: this call needs a newer Android than 6.0 and is not guarded by a version check, so the app could crash on an older phone.
+      - name: Android Lint (API level check)
+        continue-on-error: true
+        run: gradle lintDebug --no-daemon
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: AnyBoard-lint-report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+          if-no-files-found: ignore
