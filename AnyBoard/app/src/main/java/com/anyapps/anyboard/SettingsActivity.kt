@@ -364,24 +364,7 @@ class SettingsActivity : Activity() {
         })
         card?.addView(skipBox, lp(2, 4))
         btn("Choose from the folders that have pictures ...") { chooseFolders(picMode) { loading = true; skipBox.setText(Media.listText(prefs, picMode)); loading = false } }
-        // NEW [17 Dec 2026] a test button: it runs the same lookup as the clipboard plate and says what it finds (or why it finds nothing).
-        val checkOut = TextView(this)
-        checkOut.textSize = 13f
-        btn("Check now: which pictures would show?") {
-            checkOut.text = "Looking ..."
-            Thread {
-                val list = Media.recent(this, Media.lifeMinutes(prefs), 10, false, Media.filter(prefs))
-                val msg = StringBuilder()
-                if (!Media.hasAny(this)) msg.append("Pictures are not allowed yet (the button in section 9). ")
-                else if (Media.isPartial(this)) msg.append("Android shares only the photos you picked, so new pictures cannot be seen. ")
-                msg.append("${list.size} picture(s) created in the last 6 hours")
-                if (list.isNotEmpty()) msg.append(" in: " + list.map { it.folder.ifEmpty { "(no folder)" } }.distinct().joinToString(", "))
-                if (Media.lastNote.isNotEmpty()) msg.append("\n").append(Media.lastNote)
-                runOnUiThread { checkOut.text = msg.toString() }
-            }.start()
-        }
-        card?.addView(checkOut, lp(4, 2))
-        note("A name without a slash (WhatsApp Images) matches every folder with that name. With slashes (Download/WhatsApp) it matches that folder and the folders inside it. \"Only the folders I list\" with an empty list shows no pictures. You can also long-press a picture in the clipboard plate and choose Hide folder (or Remove folder). Delete a line to undo it.")
+        note("A name without a slash (WhatsApp Images) matches every folder with that name. With slashes (Download/WhatsApp) it matches that folder and the folders inside it. \"Only the folders I list\" with an empty list shows no pictures. Delete a line to undo it.")
         setContentView(sv)
         padForSystemBars(sv)   // targetSdk 36: screens are drawn edge to edge, keep the content clear of the navigation bar
     }

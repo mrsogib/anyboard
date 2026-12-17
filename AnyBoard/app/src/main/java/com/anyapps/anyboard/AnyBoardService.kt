@@ -1963,7 +1963,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // CHANGE [16 Dec 2026, owner request: recent pictures from ANY folder] (README R13 + R18)
     //  WHAT: the tray shows the newest pictures of every folder (screenshots, camera photos, downloads ...), at most 10 (was: only
     //        screenshots, at most 5). How long they stay is now a Settings choice (15 min / 1 hour / 6 hours / 24 hours), default
-    //        1 hour = the old rule. Folders the owner leaves out (Settings, or "Hide folder" in the tray menu) are never shown.
+    //        1 hour = the old rule. Folders the owner does not allow (Settings > Pictures in the clipboard) are never shown.
     //  WHY:  the owner wants freshly downloaded and captured pictures in the clipboard plate too, whatever folder they are in.
     //  WHEN: every time the clipboard plate is drawn. The small chip above the keys is NOT changed: it still offers only a fresh
     //        screenshot (last 15 minutes). (OLD: shotLife() = 60 minutes fixed, SHOT_MAX = 5, screenshots only.)
@@ -1975,7 +1975,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     /** How long an UNPINNED item is kept: 6 hours, for text and for pictures. */
     private fun lifeOf(c: Clip) = sixHours()   // [17 Dec 2026] text and pictures alike (OLD: pictures used shotLife(), set in Settings)
     private val shotTimes = HashMap<String, Long>()   // picture uri -> time it was added (seconds since 1970), see recentShots
-    private val shotFolders = java.util.concurrent.ConcurrentHashMap<String, String>()   // picture uri -> its folder ("DCIM/Camera"), for "Hide folder"
+    private val shotFolders = java.util.concurrent.ConcurrentHashMap<String, String>()   // picture uri -> its folder ("DCIM/Camera"), for the folder rule of Settings
     private val shotTurn = java.util.concurrent.ConcurrentHashMap<String, Int>()          // picture uri -> degrees a camera photo must be turned
 
     private fun loadClips() {
@@ -2039,11 +2039,22 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     /**
-     * OWNER REQUIREMENT [R7] (README, "Protected requirements"): unpinning ANY pinned item (text or picture) puts it back on
-     * the clipboard as if it had just been copied: a new timestamp, so it sits at the top and stays for the normal 6 hours
-     * ([sixHours]) instead of being dropped at once because its old time-stamp is long past. After those 6 hours it is forgotten
-     * like every other copy. A picture stays in the picture tray (still linked by its file path) for the same 6 hours.
+     * ===================================================================================================================================
+     * STRICT RULE [R7] (README, "Protected requirements") - OWNER REQUIREMENT, DO NOT CHANGE WITHOUT ASKING THE OWNER:
+     *
+     *   UNPINNING A PINNED ITEM = THE ITEM IS TREATED AS IF IT HAD BEEN COPIED AT THAT MOMENT.
+     *
+     * It applies to a pinned TEXT and to a pinned PICTURE, and to every way of unpinning (the long-press menu of a text card, the
+     * long-press menu of a picture, and the Unpin button of the selection bar): all of them must call this function, nothing may
+     * set `pin = false` by itself.
+     *   - it gets a NEW time stamp (now), so it is the newest item and sits first in the list;
+     *   - it then lives the normal 6 hours ([sixHours]), exactly like a fresh copy (texts and pictures alike), and is forgotten after that;
+     *   - it does NOT keep its old time stamp (that would drop it at once, the pin may be days old) and it does NOT stay forever;
+     *   - a picture stays linked by its file path (the file itself is never touched) and shows in the picture tray for those 6 hours;
+     *   - the same text is never listed twice (an older copy of it is replaced).
+     * Pinned items stay until they are unpinned or deleted; that is the only difference to a copy.
      * Returns the new clip. An item that is not pinned is left alone.
+     * ===================================================================================================================================
      */
     private fun unpinClip(c: Clip): Clip? {
         if (!c.pin) return c
@@ -2149,7 +2160,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     /**
      * The newest pictures of the last [minutes] minutes as content:// addresses, newest first. [screenshotsOnly] = the little chip
      * above the keys; false = the tray of the clipboard plate: ANY folder except the ones the owner left out (OWNER REQUIREMENT
-     * [R18], see Media.recent). Remembers each picture's time, folder and turn for the age check, "Hide folder" and the thumbnail.
+     * [R18], see Media.recent). Remembers each picture's time, folder and turn for the age check, the folder rule and the thumbnail.
      */
     private fun recentShots(minutes: Int, limit: Int, screenshotsOnly: Boolean = true): List<String> {
         val out = ArrayList<String>()
@@ -2289,8 +2300,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // Small popup BESIDE the pressed item: Paste / Pin / Delete / Select. It holds no text of its own.
-    private fun itemMenu(anchor: View, pinned: Boolean, onPaste: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onSelect: (() -> Unit)?,
-                         extra: Pair<String, () -> Unit>? = null): PopupWindow? {
+    private fun itemMenu(anchor: View, pinned: Boolean, onPaste: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onSelect: (() -> Unit)?): PopupWindow? {
         closeMenu()
         val loc = IntArray(2)
         anchor.getLocationInWindow(loc)
@@ -2314,7 +2324,6 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         item(if (pinned) "Unpin" else "Pin") { onPin() }
         item("Delete") { onDelete() }
         if (onSelect != null) item("Select") { onSelect() }
-        if (extra != null) item(extra.first) { extra.second() }   // [R18] "Hide folder ..." on a picture of the tray
         col.measure(View.MeasureSpec.makeMeasureSpec(dp(220), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST))
         val w = maxOf(col.measuredWidth, dp(96))
         val h = col.measuredHeight
@@ -2421,36 +2430,19 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         f.setOnClickListener { if (clipSelMode && c != null) toggleSel(c) else if (!clipSelMode) paste() }
         f.setOnLongClickListener {
             if (!clipSelMode) itemMenu(f, pinned, onPaste = { paste() }, onPin = {
-                if (c != null) { if (c.pin) unpinClip(c) else c.pin = true; saveClips(); renderBody() } else pinShot(src)
+                if (c != null) { if (c.pin) unpinClip(c) /* STRICT [R7]: as if copied now */ else c.pin = true; saveClips(); renderBody() } else pinShot(src)
             }, onDelete = {
                 if (c != null) deleteClip(c) else hiddenShots.add(src)
                 renderBody()
-            }, onSelect = if (c != null) ({ startSel(c) }) else null, extra = hideFolderAction(src, c))
+            }, onSelect = if (c != null) ({ startSel(c) }) else null)
             true
         }
         return f
     }
 
-    /**
-     * OWNER REQUIREMENT [R18]: long-press a picture of the tray (one that is not pinned) -> "Hide folder ..." (Settings mode "all folders
-     * except the listed ones": the folder joins the leave-out list) or "Remove folder ... from the list" (mode "only the listed folders":
-     * the folder's lines leave the show-only list). Its pictures disappear from the tray at once. Settings > Pictures in the clipboard
-     * shows both lists and brings a folder back.
-     */
-    private fun hideFolderAction(src: String, c: Clip?): Pair<String, () -> Unit>? {
-        if (c != null) return null
-        val f = shotFolders[src] ?: return null
-        if (f.isEmpty()) return null
-        val name = f.trim('/').substringAfterLast('/')
-        val only = Media.mode(prefs) == 1
-        return Pair<String, () -> Unit>(if (only) "Remove folder \"$name\" from the list" else "Hide folder \"$name\"", {
-            Media.hideFolder(prefs, f)
-            liveShots = liveShots.filter { shotFolders[it] != f }   // gone from the tray at once ...
-            liveShotsAt = 0L                                          // ... and the next lookup runs again
-            toast(if (only) "\"$f\" is no longer in the list. Settings > Pictures in the clipboard changes it." else "\"$f\" is left out. Settings > Pictures in the clipboard brings it back.")
-            renderBody()
-        })
-    }
+    // CHANGE [17 Dec 2026, owner: "that remove folder option is weird, remove it from there"] WHAT: the long-press menu of a picture in the
+    //  clipboard tray has only Paste / Pin / Delete (/ Select) again; the entry "Hide folder ..." / "Remove folder ... from the list" is gone.
+    //  The folders are chosen in Settings > Pictures in the clipboard only. (OLD: hideFolderAction(), an extra menu entry.)
 
     // Cards are at most two thirds of the plate high. A long press opens the popup and makes this card's text scrollable.
     private fun card(c: Clip): View {
@@ -2480,7 +2472,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         f.setOnLongClickListener {
             if (!clipSelMode) {
                 val p = itemMenu(f, c.pin, onPaste = { paste() },
-                    onPin = { if (c.pin) unpinClip(c) else c.pin = true; saveClips(); renderBody() },
+                    onPin = { if (c.pin) unpinClip(c) /* STRICT [R7]: as if copied now */ else c.pin = true; saveClips(); renderBody() },
                     onDelete = { deleteClip(c); renderBody() }, onSelect = { startSel(c) })
                 if (p != null) activateCard(f, tv, c)
             }
@@ -2520,7 +2512,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         act("All") { clipSel.clear(); clipSel.addAll(all); renderBody() }
         act("Pin") { clipSel.forEach { it.pin = true }; saveClips(); renderBody() }
         act("Unpin") {
-            val fresh = clipSel.toList().mapNotNull { unpinClip(it) }   // [R7] every unpinned item comes back as a fresh copy
+            val fresh = clipSel.toList().mapNotNull { unpinClip(it) }   // STRICT [R7]: every unpinned item is treated as if copied NOW (new time, top, 6 hours)
             clipSel.clear(); clipSel.addAll(fresh)
             saveClips(); renderBody()
         }
@@ -2579,7 +2571,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         col.addView(hs, ll(-1, -2))
         hs.setOnScrollChangeListener { _, _, _, _, _ -> loadVisibleThumbs(hs, row) }
         hs.post { loadVisibleThumbs(hs, row) }
-        if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 2000L) {   // CHANGE [17 Dec 2026]: 2 s (OLD: 15 s, so a screenshot taken just before opening the plate was missing)
+        if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 10000L) {   // CHANGE [17 Dec 2026, owner]: the picture list is looked up again at most every 10 seconds (OLD: 15 s; 2 s was tried and was too often)
             liveBusy = true
             Thread {
                 val found = try { recentShots((shotLife() / 60000L).toInt(), SHOT_MAX, false) } catch (t: Throwable) { emptyList() }   // [R13] [R18] every folder, at most 10, the time of Settings (OLD: screenshots only, 60 min, 5)

@@ -107,21 +107,8 @@ object Media {
     /** The rule of the small screenshot chip above the keys: only "leave out" lines count (the chip is for screenshots, whatever the list says). */
     fun chipFilter(p: Prefs): Filter = Filter(false, lines(listText(p, 0)))
 
-    /**
-     * "Hide folder" / "Remove folder" in the long-press menu of a picture of the tray. Mode 0: the folder is added to the leave-out list.
-     * Mode 1: every line of the show-only list that matches this folder is removed, so the folder stops showing.
-     */
-    fun hideFolder(p: Prefs, folder: String) {
-        val f = norm(folder)
-        if (f.isEmpty()) return
-        if (mode(p) == 1) {
-            val kept = lines(listText(p, 1)).filter { !matchesAny(f, listOf(it)) }
-            setListText(p, 1, kept.joinToString("\n"))
-        } else {
-            val cur = lines(listText(p, 0))
-            if (!cur.contains(f)) setListText(p, 0, (cur + f).joinToString("\n"))
-        }
-    }
+    // CHANGE [17 Dec 2026, owner] the function that served the long-press entry "Hide folder / Remove folder" is removed together with that
+    // entry (OLD: hideFolder(p, folder)). The lists are changed in Settings only.
 
     // ---------------- the lookup ----------------
     // The start of a file path that is only the name of the storage: /storage/emulated/0/, /sdcard/, an SD card, ...
@@ -133,9 +120,6 @@ object Media {
         if (Build.VERSION.SDK_INT >= 29) return raw.trim('/')
         return raw.substringBeforeLast('/', "").replaceFirst(ROOT, "").trim('/')
     }
-
-    /** What went wrong (or was worked around) in the last lookup, "" = nothing. Shown by Settings > Pictures in the clipboard > "Check now". */
-    @Volatile var lastNote: String = ""
 
     /**
      * The newest pictures CREATED in the last [minutes] minutes, newest first, at most [limit] (never padded with older ones).
@@ -149,17 +133,21 @@ object Media {
      *        a card, a sync). Such old pictures looked new and filled the tray, so the really new screenshots and downloads were
      *        pushed out. A re-scanned old picture keeps its old taken / changed time, so it is now rejected.
      *  HOW:  one gallery query (a "rich" one with the extra columns). If a phone refuses a column the query is repeated in a plain
-     *        form (only the added-time test) and [lastNote] says so. It reads at most 200 rows.
+     *        form (only the added-time test). It reads at most 200 rows.
+     *
+     * CHANGE [17 Dec 2026, owner: "the recent 10 pictures, not a random 10 and not in path order"]
+     *  WHAT: the result is the 10 NEWEST pictures, newest first: sorted by the time added, and pictures with the same second (a burst of
+     *        screenshots) by their gallery id, newest id first. The folder name / path is never used for the order.
+     *  WHY:  with only "time added" as the sort, pictures with the same time came back in no fixed order, so the 10 shown could be
+     *        any 10 of that second.
      */
     fun recent(ctx: Context, minutes: Int, limit: Int, screenshotsOnly: Boolean, filter: Filter): List<Pic> {
-        lastNote = ""
         val since = System.currentTimeMillis() / 1000 - minutes * 60L
         for (rich in booleanArrayOf(true, false)) {
             try {
                 return query(ctx, since, limit, screenshotsOnly, filter, rich)
             } catch (e: Exception) {
                 Log.w("AnyBoard", "Media.recent failed (rich=$rich)", e)
-                lastNote = "The gallery refused the lookup (${e.javaClass.simpleName}: ${e.message})." + if (rich) " A simpler lookup was tried." else ""
             }
         }
         return emptyList()
@@ -190,8 +178,8 @@ object Media {
         val folderCol = if (Build.VERSION.SDK_INT >= 29) ImgMedia.RELATIVE_PATH else ImgMedia.DATA
         val cols = if (rich) arrayOf(ImgMedia._ID, ImgMedia.DATE_ADDED, folderCol, ImgMedia.ORIENTATION)
                    else arrayOf(ImgMedia._ID, ImgMedia.DATE_ADDED, folderCol)
-        val c = ctx.contentResolver.query(base, cols, where.toString(), args.toTypedArray(), "${ImgMedia.DATE_ADDED} DESC")
-        if (c == null) { lastNote = "The gallery did not answer."; return out }
+        val c = ctx.contentResolver.query(base, cols, where.toString(), args.toTypedArray(), "${ImgMedia.DATE_ADDED} DESC, ${ImgMedia._ID} DESC")   // newest first, a tie broken by the newest id
+        if (c == null) return out
         c.use {
             var seen = 0
             while (it.moveToNext() && out.size < limit && seen < 200) {
