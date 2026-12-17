@@ -12,7 +12,7 @@ import android.util.Log
  * NEW [16 Dec 2026]  Photo access and the "recent pictures" lookup of the clipboard plate, for Android 6 (API 23) up to the newest.
  *
  * OWNER REQUIREMENT [R13] + [R18] (README, "Protected requirements"): the picture tray of the clipboard plate shows the most
- * recent pictures (at most 10, from the last N minutes, see [lifeMinutes]) from ANY folder: screenshots, camera photos,
+ * recent pictures (at most 10, CREATED in the last 6 hours, see [lifeMinutes]) from ANY folder: screenshots, camera photos,
  * downloads, messenger folders, everything the gallery knows. The owner decides which folders count, in one of two ways
  * (Settings > Pictures in the clipboard, [mode]):
  *   0 = ALL folders EXCEPT the ones on the "leave out" list (the default; an empty list = every folder), or
@@ -53,13 +53,15 @@ object Media {
     /** Some photo access (all or selected). */
     fun hasAny(ctx: Context): Boolean = hasFull(ctx) || isPartial(ctx)
 
-    // ---------------- how long pictures stay (Settings: "Pictures in the clipboard") ----------------
-    private val LIFE_MINUTES = intArrayOf(15, 60, 360, 1440)
-    const val LIFE_KEY = "pic_life"
-    const val LIFE_DEFAULT = 1   // 60 minutes: the owner's earlier rule (14 Dec 2026)
+    // ---------------- how long pictures stay ----------------
+    // CHANGE [17 Dec 2026, owner request] WHAT: a picture stays in the tray for 6 hours, the same as copied text, and there is no choice
+    // any more (before: Settings offered 15 min / 1 hour / 6 hours / 24 hours, default 1 hour). WHY: "just 6 hours is enough" (owner).
+    // WHEN: every lookup. Pinned pictures are not affected: they stay until unpinned. The number lives here only, see lifeMinutes().
+    private const val LIFE_MINUTES = 360
 
-    /** Minutes a picture stays in the tray (15 / 60 / 360 / 1440). */
-    fun lifeMinutes(p: Prefs): Int = LIFE_MINUTES[p.i(LIFE_KEY, LIFE_DEFAULT).coerceIn(0, LIFE_MINUTES.size - 1)]
+    /** Minutes a picture stays in the tray: 6 hours (360). The argument is kept so the callers did not have to change. */
+    @Suppress("UNUSED_PARAMETER")
+    fun lifeMinutes(p: Prefs): Int = LIFE_MINUTES
 
     // ---------------- which folders (Settings: "Pictures in the clipboard") ----------------
     const val MODE_KEY = "pic_mode"
@@ -132,43 +134,74 @@ object Media {
         return raw.substringBeforeLast('/', "").replaceFirst(ROOT, "").trim('/')
     }
 
+    /** What went wrong (or was worked around) in the last lookup, "" = nothing. Shown by Settings > Pictures in the clipboard > "Check now". */
+    @Volatile var lastNote: String = ""
+
     /**
-     * The newest pictures of the last [minutes] minutes, newest first, at most [limit]. [screenshotsOnly] keeps only screenshots
-     * (the small chip above the keys); the tray passes false = every folder that [filter] allows. Other folders are never returned.
-     * Needs [hasAny]; without it the gallery returns nothing (or throws, which is caught).
-     * It reads at most 200 rows, so a folder that is not allowed can never make this slow.
+     * The newest pictures CREATED in the last [minutes] minutes, newest first, at most [limit] (never padded with older ones).
+     * [screenshotsOnly] keeps only screenshots (the small chip above the keys); the tray passes false = every folder that [filter]
+     * allows. Other folders are never returned. Needs [hasAny]; without it the gallery returns nothing.
+     *
+     * CHANGE [17 Dec 2026, owner: "old photos are shown, recent screenshots and downloads are not"]
+     *  WHAT: a picture counts only if it was added to the gallery in the window AND it is also new in itself: its taken time (camera,
+     *        screenshots) OR its file-changed time is inside the window. OLD: only "added to the gallery" was tested.
+     *  WHY:  a phone refreshes the "added" time of OLD files whenever the gallery re-scans them (after a restart, an update, a restore,
+     *        a card, a sync). Such old pictures looked new and filled the tray, so the really new screenshots and downloads were
+     *        pushed out. A re-scanned old picture keeps its old taken / changed time, so it is now rejected.
+     *  HOW:  one gallery query (a "rich" one with the extra columns). If a phone refuses a column the query is repeated in a plain
+     *        form (only the added-time test) and [lastNote] says so. It reads at most 200 rows.
      */
-    @Suppress("DEPRECATION")
     fun recent(ctx: Context, minutes: Int, limit: Int, screenshotsOnly: Boolean, filter: Filter): List<Pic> {
+        lastNote = ""
+        val since = System.currentTimeMillis() / 1000 - minutes * 60L
+        for (rich in booleanArrayOf(true, false)) {
+            try {
+                return query(ctx, since, limit, screenshotsOnly, filter, rich)
+            } catch (e: Exception) {
+                Log.w("AnyBoard", "Media.recent failed (rich=$rich)", e)
+                lastNote = "The gallery refused the lookup (${e.javaClass.simpleName}: ${e.message})." + if (rich) " A simpler lookup was tried." else ""
+            }
+        }
+        return emptyList()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun query(ctx: Context, since: Long, limit: Int, screenshotsOnly: Boolean, filter: Filter, rich: Boolean): List<Pic> {
         val out = ArrayList<Pic>()
-        try {
-            val base = ImgMedia.EXTERNAL_CONTENT_URI
-            val since = System.currentTimeMillis() / 1000 - minutes * 60L
-            val where = StringBuilder("${ImgMedia.DATE_ADDED} >= ?")
-            val args = arrayListOf(since.toString())
-            if (screenshotsOnly) {
-                where.append(" AND (${ImgMedia.DISPLAY_NAME} LIKE ?")
-                args.add("screenshot%")
-                if (Build.VERSION.SDK_INT >= 29) {
-                    where.append(" OR ${ImgMedia.RELATIVE_PATH} LIKE ?")
-                    args.add("%Screenshots/%")
-                }
-                where.append(")")
+        val base = ImgMedia.EXTERNAL_CONTENT_URI
+        val where = StringBuilder("${ImgMedia.DATE_ADDED} >= ?")
+        val args = arrayListOf(since.toString())
+        if (rich) {
+            // the picture itself is new: taken in the window (milliseconds) OR its file was changed in the window (seconds)
+            where.append(" AND (${ImgMedia.DATE_TAKEN} >= ? OR ${ImgMedia.DATE_MODIFIED} >= ?)")
+            args.add((since * 1000L).toString())
+            args.add(since.toString())
+        }
+        if (screenshotsOnly) {
+            where.append(" AND (${ImgMedia.DISPLAY_NAME} LIKE ?")
+            args.add("screenshot%")
+            if (Build.VERSION.SDK_INT >= 29) {
+                where.append(" OR ${ImgMedia.RELATIVE_PATH} LIKE ?")
+                args.add("%Screenshots/%")
             }
-            // column 2 = the folder (RELATIVE_PATH from Android 10, the file path before), column 3 = how far the photo is turned
-            val folderCol = if (Build.VERSION.SDK_INT >= 29) ImgMedia.RELATIVE_PATH else ImgMedia.DATA
-            val cols = arrayOf(ImgMedia._ID, ImgMedia.DATE_ADDED, folderCol, ImgMedia.ORIENTATION)
-            ctx.contentResolver.query(base, cols, where.toString(), args.toTypedArray(), "${ImgMedia.DATE_ADDED} DESC")?.use { c ->
-                var seen = 0
-                while (c.moveToNext() && out.size < limit && seen < 200) {
-                    seen++
-                    val folder = folderOf(c.getString(2))
-                    if (!filter.allows(folder)) continue
-                    val rot = if (c.isNull(3)) 0 else c.getInt(3)
-                    out.add(Pic(ContentUris.withAppendedId(base, c.getLong(0)).toString(), c.getLong(1), folder, rot))
-                }
+            where.append(")")
+        }
+        // column 2 = the folder (RELATIVE_PATH from Android 10, the file path before), column 3 = how far the photo is turned
+        val folderCol = if (Build.VERSION.SDK_INT >= 29) ImgMedia.RELATIVE_PATH else ImgMedia.DATA
+        val cols = if (rich) arrayOf(ImgMedia._ID, ImgMedia.DATE_ADDED, folderCol, ImgMedia.ORIENTATION)
+                   else arrayOf(ImgMedia._ID, ImgMedia.DATE_ADDED, folderCol)
+        val c = ctx.contentResolver.query(base, cols, where.toString(), args.toTypedArray(), "${ImgMedia.DATE_ADDED} DESC")
+        if (c == null) { lastNote = "The gallery did not answer."; return out }
+        c.use {
+            var seen = 0
+            while (it.moveToNext() && out.size < limit && seen < 200) {
+                seen++
+                val folder = folderOf(it.getString(2))
+                if (!filter.allows(folder)) continue
+                val rot = if (rich && !it.isNull(3)) it.getInt(3) else 0
+                out.add(Pic(ContentUris.withAppendedId(base, it.getLong(0)).toString(), it.getLong(1), folder, rot))
             }
-        } catch (e: Exception) { Log.w("AnyBoard", "Media.recent failed", e) }
+        }
         return out
     }
 

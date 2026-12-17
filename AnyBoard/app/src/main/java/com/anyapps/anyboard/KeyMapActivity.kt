@@ -22,12 +22,18 @@ class KeyMapActivity : Activity() {
     }
 
     private fun show() {
-        title = "Key map"
+        title = "Key map"   // (only the name in the recent-apps list now: the screen has no title bar, see R23)
         val sv = ScrollView(this)
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(12), dp(12), dp(12), dp(32))
         sv.addView(col)
+        // CHANGE [16 Dec 2026, R23] the heading is the first line of the page (it scrolls with it); there is no fixed title bar any more
+        val head = TextView(this)
+        head.text = "Key map"
+        head.textSize = 26f
+        head.setPadding(dp(4), dp(4), 0, dp(8))
+        col.addView(head)
 
         val tabs = LinearLayout(this)
         tabs.orientation = LinearLayout.HORIZONTAL
@@ -100,5 +106,6 @@ class KeyMapActivity : Activity() {
         sec("Joint letters (যুক্তাক্ষর)")
         (if (tab == 0) KeyMap.avroJoint else KeyMap.bijoyJoint).forEach { row(it) }
         setContentView(sv)
+        padForSystemBars(sv)   // targetSdk 36: edge to edge, see padForSystemBars in SettingsActivity.kt
     }
 }

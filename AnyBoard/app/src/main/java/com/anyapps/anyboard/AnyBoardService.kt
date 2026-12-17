@@ -11,13 +11,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.util.Log
@@ -74,6 +78,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var sugg: List<String> = emptyList()   // exactly 3 slots (left, MIDDLE = best guess, right) or empty
     private var swipeBest: String? = null
     private var suggestOk = true
+    // NEW [16 Dec 2026, R22] the emojis (at most 3) that match the word being typed / just finished; filled by refreshSugg, drawn by refreshBar
+    private var emojiHint: List<String> = emptyList()
     private val clips = ArrayList<Clip>()
     private var viewMode = 0 // 0 keys, 1 clipboard, 2 menu, 3 text editing, 4 resize, 5 voice, 7 emoji
     private var selMode = false
@@ -82,7 +88,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // true right after a plain space was typed; a double-tap slide may take that space back (see undoFirstSpace).
     // Any other key clears it, so the undo can only ever remove the space that the first tap typed.
     private var spaceUndoable = false
+    // SELECTION ANCHOR STATE [14 Dec 2026, see the block "Where did the selection start?" below]. ONE place for every way of
+    // selecting (Select plate arrows, Space double-tap slide, Up / Down / Home / End): selAnchor = the fixed end of the selection,
+    // selEnd = the moving end WE last wrote with setSelection (-1 = unknown, e.g. after the editor moved it with a key).
     private var selAnchor = -1
+    private var selEnd = -1
     private var selA = 0
     private var selB = 0
     private var forceNum = false
@@ -122,6 +132,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     /** Rounded-rectangle background; the radius is in dp. (One shared helper: [roundedBg] also serves the key view.) */
     private fun rr(color: Int, r: Float = 12f): GradientDrawable = roundedBg(color, r * dm.density)
+
+    /**
+     * NEW [16 Dec 2026] OWNER REQUIREMENT [R21] (README): the pop-up menus (language selection on long-press Space, and the Paste / Pin /
+     * Delete menu on a clipboard item) have a clear 2 dp border in the accent colour around their normal pop-up colour, so they stand
+     * out from the keys and the plate behind them in every theme. Before, they had only a fill that was almost the keyboard colour.
+     * Do not remove the border or make it fainter without asking the owner.
+     */
+    private fun popupBg(radius: Float): GradientDrawable {
+        val g = roundedBg(pal.pop, radius * dm.density)
+        g.setStroke(maxOf(2, dp(2)), pal.accent)
+        return g
+    }
 
     private val ICON = mapOf(
         "edit" to Icons.IBEAM, "clip" to Icons.CLIP, "float" to Icons.FLOAT,
@@ -182,7 +204,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         swipeBest = null
         viewMode = 0
         selMode = false
-        selAnchor = -1
+        selAnchor = -1; selEnd = -1
         lock = false
         tapState = 0
         autoUp = false
@@ -239,12 +261,41 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         //     currentInputConnection?.setSelection(a, newSelStart)
         // }
         if (buf.isNotEmpty()) {
-            if (candidatesStart == -1 || newSelStart != candidatesEnd) { buf.setLength(0); refreshSugg() }
+            // CHANGE [14 Dec 2026, Avro broken] WHAT: (a) an editor that does not report its composing region (candidatesStart == -1) no longer
+            //  wipes the Avro letters: it is enough that our converted word still stands right before the caret; (b) when the letters
+            //  ARE dropped (the caret really moved) the old composing text is finished first.
+            //  WHY: (a) in such apps every keystroke wiped the buffer, so the next letter replaced the previous one; (b) the old
+            //  composing region stayed alive in the editor and the next Avro letters overwrote the word that stood there.
+            //  WHEN: on every selection update while Avro letters are being typed. (OLD: only the clear + refreshSugg line.)
+            if (candidatesStart == -1 && newSelStart == newSelEnd) {
+                val shown = Avro.convert(buf.toString())
+                val tb = currentInputConnection?.getTextBeforeCursor(shown.length, 0)?.toString()
+                if (tb == shown) return
+            }
+            if (candidatesStart == -1 || newSelStart != candidatesEnd) { buf.setLength(0); currentInputConnection?.finishComposingText(); refreshSugg() }
             return
         }
         if (swipeBest != null) return
-        refreshSugg()
+        // CHANGE [14 Dec 2026, selection highlight flicker]
+        //  WHAT: no suggestion work for every single selection step. While text is selected the bar is cleared once and nothing
+        //        is read from the editor; otherwise the refresh waits 60 ms and several quick steps make ONE refresh.
+        //  WHY:  every select path (Select plate, Space double-tap slide, Space swipe) ends in setSelection, and every
+        //        setSelection comes back here as onUpdateSelection. The old code then asked the editor for text twice
+        //        (refreshSugg -> wordBefore / wordAfter) and rebuilt the bar views on each step. Reading the editor and
+        //        re-laying out the keyboard in the middle of a selection change is the one thing all selection ways share,
+        //        and in some editors it makes the highlight repaint (flicker). Suggestions mean nothing for a selection anyway.
+        //  WHEN: on every onUpdateSelection that is not typing (typing refreshes the bar itself, unchanged).
+        //  (OLD: refreshSugg() right here, on every selection update.)
+        if (selA != selB) {
+            rh.removeCallbacks(suggRun)
+            if (sugg.isNotEmpty()) { sugg = emptyList(); refreshBar() }
+            return
+        }
+        rh.removeCallbacks(suggRun)
+        rh.postDelayed(suggRun, 60)
     }
+
+    private val suggRun = Runnable { try { refreshSugg() } catch (e: Exception) { Log.w("AnyBoard", "suggRun failed", e) } }
 
     // Floating mode: only the keyboard rectangle is touchable, the app is not resized.
     override fun onComputeInsets(outInsets: InputMethodService.Insets?) {
@@ -280,7 +331,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     private fun makePal(): Pal {
         val night = isNight()
-        val lvl = prefs.i("contrast", 1).coerceIn(0, 2)
+        val lvl = prefs.i("contrast", DEF_CONTRAST).coerceIn(0, 2)
         val white = 0xFFFFFFFF.toInt()
         val black = 0xFF000000.toInt()
         val bg: Int
@@ -323,7 +374,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun buildSig(): String {
         val night = isNight()
         return listOf(
-            prefs.floating, prefs.oneHand, isAmoled(), prefs.i("contrast", 1), prefs.i("gapi", 1), prefs.height, numRowOn(),
+            prefs.floating, prefs.oneHand, isAmoled(), prefs.i("contrast", DEF_CONTRAST), prefs.i("gapi", DEF_KEY_GAP), prefs.height, numRowOn(),
             dm.widthPixels, dm.heightPixels,
             prefs.preview, prefs.vibrate, prefs.vibStrength, prefs.sound, prefs.soundStrength, night, prefs.s("tb_order", ""),
             prefs.barDp, prefs.followSystem, prefs.appTheme,
@@ -424,7 +475,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         k.soundOn = prefs.sound
         k.soundStrength = prefs.soundStrength
         k.bottomPad = if (floating) 0 else barPx   // floating: the grip row below is that row
-        k.inset = floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", 1).coerceIn(0, 2)]
+        k.inset = floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", DEF_KEY_GAP).coerceIn(0, 2)]
         kv = k
         val b = LinearLayout(this)
         b.orientation = LinearLayout.HORIZONTAL
@@ -467,6 +518,38 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             r.addView(sideStrip(one), FrameLayout.LayoutParams(sw - w, bodyHeight() + toolH(), Gravity.BOTTOM or sg))
         } else {
             r.addView(pn, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
+        // CHANGE [15 Dec 2026, keyboard sank under the navigation bar]
+        //  WHAT: on Android 15 and newer the keyboard is lifted by the height of the navigation bar (only while it is shown with buttons), and a strip in the keyboard colour
+        //        fills the space under it (regular and one-hand keyboard; the floating keyboard is positioned freely and is left alone).
+        //  WHY:  my change of targetSdk from 34 to 36 (14 Dec 2026, for the AAB / Play rules) made Android draw EVERY window edge to edge
+        //        for this app, the keyboard window too. Nobody moved the keys up, so the bottom row (?123, comma, space, dot, Enter)
+        //        ended up under the navigation bar. That was my mistake: I handled the Settings screens but forgot the keyboard itself.
+        //  WHEN: every time the keyboard view is built and whenever Android reports new insets (rotation, 3-button / gesture
+        //        navigation change). Below Android 15 nothing changes (no enforcement there, so no extra space is added).
+        //  (OLD: nothing here, the panel sat at the very bottom of the window.)
+        if (!floating && Build.VERSION.SDK_INT >= 35) {
+            val navFill = View(this)
+            navFill.setBackgroundColor(pal.bg)
+            r.addView(navFill, FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM))
+            r.setOnApplyWindowInsetsListener { v, ins ->
+                // CHANGE [15 Dec 2026, dynamic] WHAT: the lift follows what is TAPPABLE at the bottom right now: the full bar height with
+                // the 3-button bar, 0 with gesture navigation and 0 while the bar is hidden (down arrow of the bar), and it changes
+                // again the moment the bar is shown or hidden. WHY: navigationBars() also reports the thin gesture strip, so gesture
+                // phones got a useless gap. getInsets() only counts bars that are visible, tappableElement() only counts bars with
+                // buttons. WHEN: Android sends new insets on every such change, and this listener runs each time.
+                // OLD: ins.getInsets(android.view.WindowInsets.Type.navigationBars())
+                val nb = ins.getInsets(android.view.WindowInsets.Type.tappableElement())
+                for (i in 0 until r.childCount) {
+                    val c = r.getChildAt(i)
+                    val lp = c.layoutParams as FrameLayout.LayoutParams
+                    if (c === navFill) { lp.height = nb.bottom } else { lp.bottomMargin = nb.bottom }
+                    c.layoutParams = lp
+                }
+                v.setPadding(nb.left, 0, nb.right, 0)
+                ins
+            }
+            r.requestApplyInsets()
         }
         renderBody()
         applyLayout()
@@ -719,6 +802,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }.start()
         }
         val u = shotUri
+        // CHANGE [14 Dec 2026, stale chip] WHAT: a chip older than 15 minutes is not shown even if no new lookup ran yet. WHY: the
+        // remembered address was only replaced by the next lookup (at most every 20 s, and only when the bar was redrawn), so an
+        // expired screenshot could still be offered. (OLD: return u without an age check.)
+        val age = u?.let { synchronized(shotTimes) { shotTimes[it] } }
+        if (age != null && System.currentTimeMillis() / 1000 - age > 15 * 60L) return null
         return if (u != null && u != chipShotUsed) u else null
     }
 
@@ -726,7 +814,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         when (id) {
             // a toolbar icon that opens a plate also closes it again
             "edit" -> if (viewMode == 3) { viewMode = 0; renderBody() }
-            else { selMode = false; selAnchor = -1; viewMode = 3; renderBody() }
+            else { selMode = false; selAnchor = -1; selEnd = -1; viewMode = 3; renderBody() }
             "voice" -> startVoice()
             "clip" -> if (viewMode == 1) { viewMode = 0; renderBody() }   // the clipboard icon opens and closes the plate
             else { clipSelMode = false; clipSel.clear(); clipScrollY = 0; viewMode = 1; renderBody() }
@@ -741,14 +829,20 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // The bar shows ONE of: suggestions (middle = best guess) / clipboard chips (only at a sentence start) / tool icons.
+    private var suggDownAt = 0L     // time a finger went down on a suggestion cell (0 = none); see refreshBar
+    private var barDirty = false    // the bar was due a rebuild while a finger was down on a suggestion cell
     private fun refreshBar() {
         val b = bar ?: return
+        // CHANGE [14 Dec 2026] no rebuild while a finger is down on a suggestion cell (it would remove the cell and lose the tap);
+        // it is done when the finger is lifted. The 1.5 s limit stops a missed finger-up from blocking the bar for good.
+        if (suggDownAt != 0L && SystemClock.uptimeMillis() - suggDownAt < 1500L) { barDirty = true; return }
+        barDirty = false; suggDownAt = 0L
         b.removeAllViews()
         // keys: opens the menu | menu: closes it | any other plate: back to the keys
         val tbw = maxOf(dp(30), (dp(TB_W) * minOf(1f, barScale())).toInt())   // button width: follows a smaller keyboard
         val menuBtn = pill(Icons.GRID, viewMode == 2)   // always the same 4-square icon, on every plate
         menuBtn.setOnClickListener {
-            selMode = false; selAnchor = -1
+            selMode = false; selAnchor = -1; selEnd = -1
             viewMode = if (viewMode == 0) 2 else 0
             renderBody()
         }
@@ -762,15 +856,34 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 tv.gravity = Gravity.CENTER
                 tv.setSingleLine()
                 if (i == 1) tv.setTypeface(tv.typeface, android.graphics.Typeface.BOLD)
+                // CHANGE [14 Dec 2026, suggestion tap sometimes did nothing]
+                //  WHAT: the cell picks the word when the finger LIFTS on it, and the bar is not rebuilt while a finger is down on it.
+                //        The long-press "forget this word" on a suggestion is removed (owner: no forgetting a learned word with one action).
+                //  WHY:  (1) the bar is rebuilt (removeAllViews) whenever the suggestions change; a rebuild between finger-down and
+                //        finger-up removed the touched cell, so no click ever came. Late selection updates, the 60 ms refresh and fast
+                //        typing all cause such rebuilds. (2) a press a little longer than a tap fired the long-press (forget) and the
+                //        click was cancelled, so nothing was pasted.
+                //  WHEN: every touch on a suggestion cell, in English, Avro and Bijoy.
+                //  (OLD: tv.setOnClickListener { pick(s) } and tv.setOnLongClickListener { forgetLearned ... })
                 if (s.isNotEmpty()) {
-                    tv.setOnClickListener { pick(s) }
-                    tv.setOnLongClickListener {
-                        if (dict.forgetLearned(s, mode)) { toast("Forgot \"$s\""); sugg = emptyList(); refreshSugg() }
+                    tv.setOnTouchListener { v, e ->
+                        when (e.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> { suggDownAt = SystemClock.uptimeMillis(); v.isPressed = true }
+                            MotionEvent.ACTION_UP -> {
+                                v.isPressed = false
+                                val inside = e.x >= 0f && e.x <= v.width && e.y >= 0f && e.y <= v.height
+                                suggDownAt = 0L
+                                if (inside) pick(s) else if (barDirty) refreshBar()
+                            }
+                            MotionEvent.ACTION_CANCEL -> { v.isPressed = false; suggDownAt = 0L; if (barDirty) refreshBar() }
+                        }
                         true
                     }
                 }
                 b.addView(tv, ll(0, -1, 1f))
             }
+            // NEW [16 Dec 2026, R22] emoji hints sit after the three word suggestions (they never take a word's place)
+            emojiHint.forEach { b.addView(emojiChip(it), mgn(ll(dp(36), -1), 2)) }
             // Gboard-style arrow: opens a list of 5-10 more matches for the word being typed (only when there are some)
             if (viewMode == 8 || (suggestOk && page == 0 && sugg[1].isNotEmpty())) {   // cheap check: the list itself is built only when opened
                 val arrow = FrameLayout(this)
@@ -818,6 +931,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 chips++
             }
             if (chips > 0) b.addView(View(this), ll(0, -1, 1f))
+        }
+        // NEW [16 Dec 2026, R22] right after a finished word that has emoji hints, the hints take the place of the toolbar icons until the
+        // next letter is typed (the icons come back then). Only on the keys plate (viewMode 0) and when no clipboard chip is shown.
+        if (chips == 0 && viewMode == 0 && emojiHint.isNotEmpty()) {
+            b.addView(View(this), ll(0, -1, 1f))
+            emojiHint.forEach { b.addView(emojiChip(it), mgn(ll(dp(44), -1), 2)) }
+            b.addView(View(this), ll(0, -1, 1f))
+            chips = emojiHint.size
         }
         if (chips == 0) {
             val shown = prefs.order().filter { id -> prefs.opt("tb", id) && !(id == "resize" && prefs.floating) }
@@ -913,8 +1034,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         menu?.dismiss()
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.background = rr(pal.pop, 18f)
-        col.setPadding(dp(4), dp(4), dp(4), dp(4))
+        col.background = popupBg(18f)   // [R21] visible border (OLD: rr(pal.pop, 18f))
+        col.setPadding(dp(5), dp(5), dp(5), dp(5))
         // OWNER REQUIREMENT [R10]: a thin divider line between the options of this popup (not before the first one).
         fun item(t: String, on: Boolean, a: () -> Unit) {
             if (col.childCount > 0) {
@@ -1056,13 +1177,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     /** The end that moves: the caret, or (selecting) the end of the selection that is not the anchor. */
     private fun joyFrom(sel: SelSnap, dir: Int): Int =
-        if (selMode) { val a = anchorFor(sel, selAnchor); if (sel.s == sel.e) sel.s else if (a == sel.s) sel.e else sel.s }
+        if (selMode) movingEnd(sel, resolveAnchor(sel))   // OLD: anchorFor(sel, selAnchor) (see the anchor block)
         else if (sel.s == sel.e) sel.s else if (dir < 0) sel.s else sel.e   // a plain move first leaves a selection at its edge
 
     /** The ONE place that writes the result: Select on = anchor stays, moving end goes to [target]; Select off = caret at [target]. */
     private fun joyGo(ic: InputConnection, sel: SelSnap, target: Int) {
         val t = target.coerceIn(0, sel.base + sel.text.length)
-        if (selMode) { val a = anchorFor(sel, selAnchor); selAnchor = a; ic.setSelection(a, t) } else ic.setSelection(t, t)
+        if (selMode) writeSel(ic, resolveAnchor(sel), t)   // OLD: anchorFor + a bare setSelection, nothing remembered
+        else { ic.setSelection(t, t); selAnchor = t; selEnd = t }
     }
 
     /** Left / Right tap: one visible character. */
@@ -1159,9 +1281,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     /**
-     * One arrow of the Select plate: tap = [step], second tap within JOY_DBL_MS = [dbl], hold 550 ms = [jump].
-     * The first tap of a double tap already did its [step] (no waiting, so single taps stay instant); [dbl] then works from
-     * where that step left the caret.
+     * One arrow of the Select plate: tap = [step], a tap within JOY_DBL_MS of the previous one = [dbl], hold 550 ms = [jump].
+     * CHANGE [14 Dec 2026, owner request]: tapping continuously is ONE [step] followed by several [dbl] (every further quick tap is
+     * another double tap). OLD: the series alternated step, dbl, step, dbl, which made fast tapping move one character and
+     * then a word in turn.
+     * The first tap already did its [step] (no waiting, so single taps stay instant); [dbl] then works from where the caret is.
      */
     private fun arrowTile(icon: Int, step: () -> Unit, dbl: () -> Unit, jump: () -> Unit): FrameLayout {
         val f = iconOnly(icon)
@@ -1172,7 +1296,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 MotionEvent.ACTION_DOWN -> {
                     flushAvro(); rh.removeCallbacks(r)
                     val now = SystemClock.uptimeMillis()
-                    if (lastDown != 0L && now - lastDown <= JOY_DBL_MS) { lastDown = 0L; dbl() } else { lastDown = now; step() }
+                    if (lastDown != 0L && now - lastDown <= JOY_DBL_MS) { lastDown = now; dbl() } else { lastDown = now; step() }   // lastDown = now (OLD: 0L): a quick series stays a series of double taps
                     rh.postDelayed(r, 550)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rh.removeCallbacks(r)
@@ -1358,7 +1482,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // state), moves the moving end by one character, and sends ONE setSelection(anchor, end). No collapse = no blink.
 
     /** The editor's selection, read from the editor itself. [base] is the document offset of [text]. s <= e. */
-    private class SelSnap(val base: Int, val text: String, val s: Int, val e: Int)
+    // CHANGE [14 Dec 2026, anchor] SelSnap also carries the editor's RAW start / end (rs / re, not sorted). OLD: only the sorted s / e, which
+    // threw away the one thing the editor knows for sure about a selection: which end is the base (where it started).
+    private class SelSnap(val base: Int, val text: String, val s: Int, val e: Int, val rs: Int, val re: Int)
 
     private fun readSel(ic: InputConnection): SelSnap? {
         val et = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return null
@@ -1366,15 +1492,64 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (et.selectionStart < 0 || et.selectionEnd < 0) return null   // the editor does not say where the selection is
         val a = et.startOffset + et.selectionStart
         val b = et.startOffset + et.selectionEnd
-        return SelSnap(et.startOffset, t, minOf(a, b), maxOf(a, b))
+        return SelSnap(et.startOffset, t, minOf(a, b), maxOf(a, b), a, b)
     }
 
-    /** The fixed end of the selection: the anchor we kept if it is still one of its ends, else the start. */
-    private fun anchorFor(sel: SelSnap, anchor0: Int): Int = when {
-        sel.s == sel.e -> sel.s                    // collapsed: the caret is the anchor
-        anchor0 == sel.s || anchor0 == sel.e -> anchor0
-        else -> sel.s                              // the selection was changed by something else: start over from its start
+    // =====================================================================================================================
+    // NEW [14 Dec 2026, "Where did the selection start?"] - the anchor mechanism for EVERY way of selecting.
+    //
+    // THE PROBLEM: a selection has two ends, the ANCHOR (where it started, never moves) and the MOVING END. The keyboard cannot
+    //   ask Android "which end is the anchor", so it has to remember it, and the remembering was weak:
+    //   (1) it was set from late, cached numbers (selA / selB) when Select was switched on;
+    //   (2) the Space slide and the Select plate each kept their own anchor, so a selection started by one and continued by the
+    //       other (or by Up / Down / Home / End, where the EDITOR extends from ITS own base) had two different starting points;
+    //   (3) the check "is the remembered anchor still one end of the selection?" can be true by accident, and it threw away the
+    //       direction the editor itself reports;
+    //   (4) a key press that moved the selection in the editor left the remembered state wrong without anything noticing.
+    //   Result: after some random arrow press the selection "forgot" where it began and jumped to the wrong side.
+    //
+    // THE RULES (one function, resolveAnchor, applies them every time the selection is touched, always on a LIVE read):
+    //   R-A  Collapsed (no selection): the caret is the anchor (a new selection starts here).
+    //   R-B  The selection is exactly what WE last wrote (selAnchor .. selEnd): our remembered anchor is right. This also works
+    //        in editors that report the two ends sorted.
+    //   R-C  The editor reports its ends reversed (raw start > raw end): it is telling us the base itself, so the raw start IS
+    //        the anchor (EditText keeps the direction of the last setSelection(base, extent)).
+    //   R-D  Something else changed the selection (a key, a finger, the app) but our anchor is still one of its two ends: keep it.
+    //   R-E  Otherwise: a selection we know nothing about: it starts at its raw start.
+    //   And the editor's own key moves (Shift + Up / Down / Home / End) extend from the editor's base, so before sending such a
+    //   key the editor's base is set to OUR anchor (moveByKey), and after it the exact end is marked unknown (selEnd = -1).
+    // WHEN: every Select plate arrow, every step of the Space slide, every Up / Down / Home / End with Select on.
+    // The old anchorFor() is kept below as a comment.
+    // =====================================================================================================================
+    private fun resolveAnchor(sel: SelSnap): Int {
+        val a = when {
+            sel.s == sel.e -> sel.s                                                                              // R-A
+            selAnchor >= 0 && selEnd >= 0 && minOf(selAnchor, selEnd) == sel.s && maxOf(selAnchor, selEnd) == sel.e -> selAnchor   // R-B
+            sel.rs > sel.re -> sel.rs                                                                            // R-C
+            selAnchor == sel.s || selAnchor == sel.e -> selAnchor                                                // R-D
+            else -> sel.rs                                                                                       // R-E
+        }
+        selAnchor = a
+        return a
     }
+
+    /** The end that moves, given the anchor: the caret when nothing is selected, else the end that is not the anchor. */
+    private fun movingEnd(sel: SelSnap, anchor: Int): Int = if (sel.s == sel.e) sel.s else if (anchor == sel.s) sel.e else sel.s
+
+    /** The ONE way this keyboard writes a selection: anchor first, moving end second, and both remembered (see R-B). */
+    private fun writeSel(ic: InputConnection, anchor: Int, end: Int) {
+        ic.setSelection(anchor, end)
+        selAnchor = anchor
+        selEnd = end
+    }
+
+    // OLD (commented out, not deleted) - anchorFor: only rules R-A and R-D, no memory of what was written, no editor direction.
+    // /** The fixed end of the selection: the anchor we kept if it is still one of its ends, else the start. */
+    // private fun anchorFor(sel: SelSnap, anchor0: Int): Int = when {
+    //     sel.s == sel.e -> sel.s                    // collapsed: the caret is the anchor
+    //     anchor0 == sel.s || anchor0 == sel.e -> anchor0
+    //     else -> sel.s                              // the selection was changed by something else: start over from its start
+    // }
 
     /** Number of chars of the one visible character before (dir < 0) or after (dir > 0) index [i] of [text]. 0 at the edge. */
     private fun graphemeAt(text: String, i: Int, dir: Int): Int {
@@ -1392,23 +1567,41 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     /**
-     * Moves the MOVING END of the selection one character in [dir], keeping [anchor0] fixed. Going back past the anchor
-     * shrinks the selection and going further selects the other side (the selection is always anchor..moving end).
-     * Returns the anchor used, so the caller can keep it for the next step.
+     * Moves the MOVING END of the selection one character in [dir], keeping the ANCHOR fixed (see the anchor block). Going back
+     * past the anchor shrinks the selection and going further selects the other side.
+     * CHANGE [14 Dec 2026, anchor] WHAT: the anchor comes from resolveAnchor (shared by every way of selecting) and the result goes
+     * through writeSel; an editor that does not report its selection gets the editor's own Shift + Left / Right key.
+     * OLD: the caller passed its own anchor in and out (extendBy(ic, dir, anchor0)); the Space slide and the Select plate kept
+     * separate anchors, and with no extracted text nothing happened at all.
      */
-    private fun extendBy(ic: InputConnection, dir: Int, anchor0: Int): Int {
-        val sel = readSel(ic) ?: return anchor0
-        val anchor = anchorFor(sel, anchor0)
-        val pos = if (sel.s == sel.e) sel.s else if (anchor == sel.s) sel.e else sel.s
+    private fun extendBy(ic: InputConnection, dir: Int) {
+        val sel = readSel(ic)
+        if (sel == null) { sendKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_SHIFT_ON); return }
+        val anchor = resolveAnchor(sel)
+        val pos = movingEnd(sel, anchor)
         val n = graphemeAt(sel.text, pos - sel.base, dir)
-        if (n > 0) ic.setSelection(anchor, maxOf(0, pos + dir * n))   // ONE call: anchor first, new end second
-        return anchor
+        if (n > 0) writeSel(ic, anchor, maxOf(0, pos + dir * n))   // ONE call: anchor first, new end second
     }
+
+    // OLD (commented out, not deleted) - extendBy with a caller-owned anchor:
+    // /**
+    //  * Moves the MOVING END of the selection one character in [dir], keeping [anchor0] fixed. Going back past the anchor
+    //  * shrinks the selection and going further selects the other side (the selection is always anchor..moving end).
+    //  * Returns the anchor used, so the caller can keep it for the next step.
+    //  */
+    // private fun extendBy(ic: InputConnection, dir: Int, anchor0: Int): Int {
+    //     val sel = readSel(ic) ?: return anchor0
+    //     val anchor = anchorFor(sel, anchor0)
+    //     val pos = if (sel.s == sel.e) sel.s else if (anchor == sel.s) sel.e else sel.s
+    //     val n = graphemeAt(sel.text, pos - sel.base, dir)
+    //     if (n > 0) ic.setSelection(anchor, maxOf(0, pos + dir * n))   // ONE call: anchor first, new end second
+    //     return anchor
+    // }
 
     /** Select plate arrow Left / Right while Select is on. */
     private fun plateStep(dir: Int) {
         val ic = currentInputConnection ?: return
-        selAnchor = extendBy(ic, dir, selAnchor)
+        extendBy(ic, dir)   // OLD: selAnchor = extendBy(ic, dir, selAnchor)
     }
 
     /**
@@ -1425,11 +1618,15 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     /** Space double-tap slide: one step of a drag. [dragAnchor] stays fixed until the Space press ends (onCursorEnd). */
     private fun spaceDragStep(dir: Int) {
         val ic = currentInputConnection ?: return
+        // CHANGE [14 Dec 2026, anchor] WHAT: the slide uses the shared anchor state like everything else; a new slide forgets the old
+        // state once (selAnchor = -1) so the anchor is taken from the caret (rule R-A) after the first space is taken back.
+        // OLD: dragAnchor = readSel(ic)?.s and dragAnchor = extendBy(ic, dir, dragAnchor), a private anchor nobody else knew.
         if (dragAnchor < 0) {          // first step of this slide
             undoFirstSpace(ic)
-            dragAnchor = readSel(ic)?.s ?: return
+            dragAnchor = 0             // only a flag now: "a slide is running"; cleared in onCursorEnd
+            selAnchor = -1; selEnd = -1
         }
-        dragAnchor = extendBy(ic, dir, dragAnchor)   // select AND unselect: going back toward the anchor shrinks it
+        extendBy(ic, dir)   // select AND unselect: going back toward the anchor shrinks it
     }
 
     /**
@@ -1466,6 +1663,17 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // Selecting: Shift + the key. The editor extends its own selection from its anchor, so there is no collapse (no blink)
         // and the editor's own line wrapping is used. Works for Up / Down / Home / End.
         if (select) {
+            // CHANGE [@D@, anchor] WHAT: before the editor extends the selection with Shift + key, its base is set to OUR anchor
+            // (only if it is not already), and afterwards the exact end is marked unknown. WHY: the editor extends from ITS base; if
+            // that was the other end than our anchor, the selection grew from the wrong side and our anchor was forgotten.
+            // OLD: sendKey(code, META_SHIFT_ON) and nothing else.
+            val sel = readSel(ic)
+            if (sel != null) {
+                val a = resolveAnchor(sel)
+                val m = movingEnd(sel, a)
+                if (sel.rs != a || sel.re != m) ic.setSelection(a, m)
+                selAnchor = a; selEnd = -1
+            }
             sendKey(code, KeyEvent.META_SHIFT_ON)
             return
         }
@@ -1546,7 +1754,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         flushAvro()
         val p = maxOf(0, pos)
         try {
-            if (selMode) ic.setSelection(if (selAnchor >= 0) selAnchor else minOf(selA, selB), p) else ic.setSelection(p, p)
+            // CHANGE [14 Dec 2026, anchor] WHAT: the fallback jump uses the shared anchor (resolveAnchor / writeSel) too.
+            // OLD: ic.setSelection(if (selAnchor >= 0) selAnchor else minOf(selA, selB), p), which guessed from cached numbers.
+            val sel = readSel(ic)
+            if (selMode && sel != null) writeSel(ic, resolveAnchor(sel), p)
+            else if (selMode) ic.setSelection(if (selAnchor >= 0) selAnchor else minOf(selA, selB), p)
+            else { ic.setSelection(p, p); selAnchor = p; selEnd = p }
         } catch (e: Exception) { Log.w("AnyBoard", "moveTo failed", e) }
     }
 
@@ -1601,7 +1814,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         sel.background = rr(if (selMode) pal.accent else pal.key, 28f)
         sel.setOnClickListener {
             selMode = !selMode
-            selAnchor = if (selMode) minOf(selA, selB) else -1
+            // CHANGE [14 Dec 2026, anchor] the anchor is no longer guessed from the cached selA / selB here; it is worked out from the LIVE
+            // selection at the first step (resolveAnchor), and a selection made before (e.g. by the Space slide) keeps its direction.
+            // OLD: selAnchor = if (selMode) minOf(selA, selB) else -1
             renderBody()
         }
         val pad = LinearLayout(this)
@@ -1660,6 +1875,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // ---- emoji: one plain plate (no names); its cross is Backspace
+    // CHANGE [16 Dec 2026, Android 6 - latest] WHAT: only the emojis this phone can really draw are offered. WHY: the list holds emojis from
+    //  Unicode 10 / 11 / 12 (for example the yawning face and the pinching hand); an Android 6 - 10 phone has no picture for them and shows an
+    //  empty box instead. Paint.hasGlyph (API 23 = our minSdk) asks the system font. WHEN: the first time the emoji plate opens; the answer
+    //  is kept. If the phone answers "none" the whole list is shown (OLD: Emoji.all, always).
+    private val emojiShown: List<String> by lazy {
+        val p = Paint()
+        val ok = Emoji.all.filter { try { p.hasGlyph(it) } catch (t: Throwable) { true } }
+        if (ok.isEmpty()) Emoji.all else ok
+    }
+
     private fun emojiView(): View {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
@@ -1675,7 +1900,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val grid = LinearLayout(this)
         grid.orientation = LinearLayout.VERTICAL
         sv.addView(grid)
-        val list = Emoji.all
+        val list = emojiShown
         var i = 0
         while (i < list.size) {
             val r = LinearLayout(this)
@@ -1729,15 +1954,39 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // ================================================================ clipboard
     private fun sixHours() = 6L * 3600L * 1000L
 
+    // CHANGE [14 Dec 2026, screenshots: 60 minutes, at most 5]
+    //  WHAT: screenshots (the unpinned pictures in the image tray) are remembered for 60 minutes only (was 6 hours, owner
+    //        requirements R7 / R13 changed on the owner's request) and at most 5 are shown (was 10 from the phone's gallery).
+    //        Copied TEXT keeps its 6 hours. Pinned pictures stay until unpinned.
+    //  WHY:  the owner wants the screenshot tray short and fresh.
+    //  WHEN: when the keyboard loads / saves clips and every time the clipboard plate is drawn.
+    // CHANGE [16 Dec 2026, owner request: recent pictures from ANY folder] (README R13 + R18)
+    //  WHAT: the tray shows the newest pictures of every folder (screenshots, camera photos, downloads ...), at most 10 (was: only
+    //        screenshots, at most 5). How long they stay is now a Settings choice (15 min / 1 hour / 6 hours / 24 hours), default
+    //        1 hour = the old rule. Folders the owner leaves out (Settings, or "Hide folder" in the tray menu) are never shown.
+    //  WHY:  the owner wants freshly downloaded and captured pictures in the clipboard plate too, whatever folder they are in.
+    //  WHEN: every time the clipboard plate is drawn. The small chip above the keys is NOT changed: it still offers only a fresh
+    //        screenshot (last 15 minutes). (OLD: shotLife() = 60 minutes fixed, SHOT_MAX = 5, screenshots only.)
+    // CHANGE [17 Dec 2026, owner request] the picture time is fixed at 6 hours = the text time (no Settings choice any more). The tray is
+    //  never padded with older pictures: only pictures CREATED in these 6 hours show (Media.recent), at most SHOT_MAX = 10, plus the pinned ones.
+    //  (OLD: Media.lifeMinutes(prefs) from a Settings choice of 15 min / 1 hour / 6 hours / 24 hours.)
+    private fun shotLife() = sixHours()
+    private val SHOT_MAX = 10
+    /** How long an UNPINNED item is kept: 6 hours, for text and for pictures. */
+    private fun lifeOf(c: Clip) = sixHours()   // [17 Dec 2026] text and pictures alike (OLD: pictures used shotLife(), set in Settings)
+    private val shotTimes = HashMap<String, Long>()   // picture uri -> time it was added (seconds since 1970), see recentShots
+    private val shotFolders = java.util.concurrent.ConcurrentHashMap<String, String>()   // picture uri -> its folder ("DCIM/Camera"), for "Hide folder"
+    private val shotTurn = java.util.concurrent.ConcurrentHashMap<String, Int>()          // picture uri -> degrees a camera photo must be turned
+
     private fun loadClips() {
         clips.clear()
         val now = System.currentTimeMillis()
-        Store.read(this).forEach { if (it.pin || now - it.ts <= sixHours()) clips.add(it) }
+        Store.read(this).forEach { if (it.pin || now - it.ts <= lifeOf(it)) clips.add(it) }   // OLD: sixHours() for every kind
     }
 
     private fun pruneClips() {
         val now = System.currentTimeMillis()
-        clips.removeAll { !it.pin && now - it.ts > sixHours() }
+        clips.removeAll { !it.pin && now - it.ts > lifeOf(it) }   // OLD: sixHours() for every kind
     }
 
     private var saveFailToasted = false
@@ -1781,7 +2030,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         clips.removeAll(same.toSet())
         clips.add(0, Clip(System.currentTimeMillis(), pin, 0, t))
         val now = System.currentTimeMillis()
-        clips.removeAll { !it.pin && now - it.ts > sixHours() }
+        clips.removeAll { !it.pin && now - it.ts > lifeOf(it) }   // OLD: sixHours() for every kind
         while (clips.count { !it.pin } > 40) {
             val last = clips.lastOrNull { !it.pin } ?: break
             clips.remove(last)
@@ -1892,31 +2141,24 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (t.isNotEmpty()) typeRaw(t)
     }
 
-    private fun mediaPerm() =
-        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+    // CHANGE [16 Dec 2026, Android 6 - latest] WHAT: the photo permission question is answered by Media.kt (Android 6-12 READ_EXTERNAL_STORAGE,
+    //        13 READ_MEDIA_IMAGES, 14+ also "selected photos only"). WHY: before, Android 14's "selected photos only" counted as "not
+    //        allowed", so the tray said "allow" although the user had answered. (OLD: checkSelfPermission(READ_MEDIA_IMAGES or READ_EXTERNAL_STORAGE).)
+    private fun hasMediaPerm() = Media.hasAny(this)
 
-    private fun hasMediaPerm() = checkSelfPermission(mediaPerm()) == PackageManager.PERMISSION_GRANTED
-
-    private fun recentShots(minutes: Int, limit: Int): List<String> {
+    /**
+     * The newest pictures of the last [minutes] minutes as content:// addresses, newest first. [screenshotsOnly] = the little chip
+     * above the keys; false = the tray of the clipboard plate: ANY folder except the ones the owner left out (OWNER REQUIREMENT
+     * [R18], see Media.recent). Remembers each picture's time, folder and turn for the age check, "Hide folder" and the thumbnail.
+     */
+    private fun recentShots(minutes: Int, limit: Int, screenshotsOnly: Boolean = true): List<String> {
         val out = ArrayList<String>()
-        try {
-            val since = System.currentTimeMillis() / 1000 - minutes * 60L
-            val uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            var sel = "${MediaStore.Images.Media.DATE_ADDED} >= ? AND (${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?"
-            val args = arrayListOf(since.toString(), "screenshot%")
-            if (Build.VERSION.SDK_INT >= 29) {
-                sel += " OR ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
-                args.add("%Screenshots/%")
-            }
-            sel += ")"
-            contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID), sel, args.toTypedArray(), "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
-                var n = 0
-                while (c.moveToNext() && n < limit) {
-                    out.add(ContentUris.withAppendedId(uri, c.getLong(0)).toString())
-                    n++
-                }
-            }
-        } catch (e: Exception) { Log.w("AnyBoard", "recentShots failed", e) }
+        for (p in Media.recent(this, minutes, limit, screenshotsOnly, if (screenshotsOnly) Media.chipFilter(prefs) else Media.filter(prefs))) {
+            out.add(p.uri)
+            synchronized(shotTimes) { shotTimes[p.uri] = p.added }
+            shotFolders[p.uri] = p.folder
+            shotTurn[p.uri] = p.rotation
+        }
         return out
     }
 
@@ -1950,7 +2192,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 while (o.outWidth / (s * 2) >= 240 && o.outHeight / (s * 2) >= 240) s *= 2
                 val o2 = BitmapFactory.Options()
                 o2.inSampleSize = s
-                val bm = openSrc(src, isFile)?.use { BitmapFactory.decodeStream(it, null, o2) }
+                val raw = openSrc(src, isFile)?.use { BitmapFactory.decodeStream(it, null, o2) }
+                // CHANGE [16 Dec 2026, camera photos] WHAT: the thumbnail is turned upright. WHY: BitmapFactory ignores the turn stored in
+                // a camera photo, so portrait photos showed sideways in the tray (screenshots have no turn, so this never showed before).
+                // WHEN: every thumbnail. A gallery picture uses the turn the gallery reports (shotTurn); a pinned picture reads its own file.
+                val bm = if (raw != null) turned(raw, if (isFile) exifDegrees(src) else (shotTurn[src] ?: 0)) else null
                 if (bm != null) rh.post {
                     thumbCache[src] = bm
                     if (iv.tag == src) iv.setImageBitmap(bm)
@@ -1960,6 +2206,24 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }
         }
     }
+
+    private fun turned(bm: Bitmap, deg: Int): Bitmap {
+        if (deg % 360 == 0) return bm
+        return try {
+            val m = Matrix()
+            m.postRotate(deg.toFloat())
+            Bitmap.createBitmap(bm, 0, 0, bm.width, bm.height, m, true)
+        } catch (t: Throwable) { bm }
+    }
+
+    private fun exifDegrees(path: String): Int = try {
+        when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+    } catch (t: Throwable) { 0 }
 
     /** Decode only the image-tray cells that are on screen (plus one cell each side), so a long tray costs nothing extra. */
     private fun loadVisibleThumbs(hs: HorizontalScrollView, row: LinearLayout) {
@@ -2025,7 +2289,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // Small popup BESIDE the pressed item: Paste / Pin / Delete / Select. It holds no text of its own.
-    private fun itemMenu(anchor: View, pinned: Boolean, onPaste: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onSelect: (() -> Unit)?): PopupWindow? {
+    private fun itemMenu(anchor: View, pinned: Boolean, onPaste: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onSelect: (() -> Unit)?,
+                         extra: Pair<String, () -> Unit>? = null): PopupWindow? {
         closeMenu()
         val loc = IntArray(2)
         anchor.getLocationInWindow(loc)
@@ -2034,8 +2299,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val right = roomRight >= roomLeft
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.background = rr(pal.pop, 14f)
-        col.setPadding(dp(3), dp(3), dp(3), dp(3))
+        col.background = popupBg(14f)   // [R21] visible border (OLD: rr(pal.pop, 14f))
+        col.setPadding(dp(4), dp(4), dp(4), dp(4))
         fun item(t: String, a: () -> Unit) {
             val tv = TextView(this)
             tv.text = t
@@ -2049,6 +2314,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         item(if (pinned) "Unpin" else "Pin") { onPin() }
         item("Delete") { onDelete() }
         if (onSelect != null) item("Select") { onSelect() }
+        if (extra != null) item(extra.first) { extra.second() }   // [R18] "Hide folder ..." on a picture of the tray
         col.measure(View.MeasureSpec.makeMeasureSpec(dp(220), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST))
         val w = maxOf(col.measuredWidth, dp(96))
         val h = col.measuredHeight
@@ -2159,10 +2425,31 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }, onDelete = {
                 if (c != null) deleteClip(c) else hiddenShots.add(src)
                 renderBody()
-            }, onSelect = if (c != null) ({ startSel(c) }) else null)
+            }, onSelect = if (c != null) ({ startSel(c) }) else null, extra = hideFolderAction(src, c))
             true
         }
         return f
+    }
+
+    /**
+     * OWNER REQUIREMENT [R18]: long-press a picture of the tray (one that is not pinned) -> "Hide folder ..." (Settings mode "all folders
+     * except the listed ones": the folder joins the leave-out list) or "Remove folder ... from the list" (mode "only the listed folders":
+     * the folder's lines leave the show-only list). Its pictures disappear from the tray at once. Settings > Pictures in the clipboard
+     * shows both lists and brings a folder back.
+     */
+    private fun hideFolderAction(src: String, c: Clip?): Pair<String, () -> Unit>? {
+        if (c != null) return null
+        val f = shotFolders[src] ?: return null
+        if (f.isEmpty()) return null
+        val name = f.trim('/').substringAfterLast('/')
+        val only = Media.mode(prefs) == 1
+        return Pair<String, () -> Unit>(if (only) "Remove folder \"$name\" from the list" else "Hide folder \"$name\"", {
+            Media.hideFolder(prefs, f)
+            liveShots = liveShots.filter { shotFolders[it] != f }   // gone from the tray at once ...
+            liveShotsAt = 0L                                          // ... and the next lookup runs again
+            toast(if (only) "\"$f\" is no longer in the list. Settings > Pictures in the clipboard changes it." else "\"$f\" is left out. Settings > Pictures in the clipboard brings it back.")
+            renderBody()
+        })
     }
 
     // Cards are at most two thirds of the plate high. A long press opens the popup and makes this card's text scrollable.
@@ -2260,7 +2547,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // screenshots. OWNER REQUIREMENT [R13] (README): screenshots show only for the SAME 6 hours as copied text; nothing older
         // is listed here (pinned pictures stay until unpinned). The tray appears at once with what we keep; the screenshots are
         // looked up on a background thread and added when ready (never blocks typing).
-        val pinnedImgs = clips.filter { it.kind == 1 }.sortedWith(compareByDescending<Clip> { it.pin }.thenByDescending { it.ts })
+        // CHANGE [14 Dec 2026] unpinned pictures older than 60 minutes are not listed even if the keyboard has been running since
+        // (OLD: no age check at draw time, only when the clips were loaded).
+        val nowMs = System.currentTimeMillis()
+        val pinnedImgs = clips.filter { it.kind == 1 && (it.pin || nowMs - it.ts <= shotLife()) }.sortedWith(compareByDescending<Clip> { it.pin }.thenByDescending { it.ts })
+        val unpinnedImgs = pinnedImgs.count { !it.pin }
         val pinnedPaths = pinnedImgs.map { it.data }.toSet()
         val hs = HorizontalScrollView(this)
         hs.isHorizontalScrollBarEnabled = false
@@ -2272,15 +2563,26 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             if (clipSelMode) return
             list.forEach { u -> if (u !in hiddenShots) row.addView(thumbCell(null, u), mgn(ll(dp(84), dp(84)), 2)) }
         }
-        if (liveShots.isNotEmpty()) fillLive(liveShots.filter { it !in hiddenShots && !pinnedPaths.contains(shotPaths[it] ?: "") })
+        // CHANGE [14 Dec 2026, screenshots: 60 minutes, at most 5, no stale ones]
+        //  WHAT: the live list is cut by age (60 min) at the moment it is drawn, and to at most SHOT_MAX - (unpinned pictures already shown).
+        //  WHY:  the list was remembered in memory and drawn as it was, so screenshots that had passed their time still showed until
+        //        the background lookup came back (and a lookup that found nothing never removed them).
+        val folderRule = Media.filter(prefs)   // [R18] a change of the folder rule in Settings counts at once, also without a new lookup
+        fun freshLive(l: List<String>): List<String> {
+            val nowS = System.currentTimeMillis() / 1000
+            return l.filter { it !in hiddenShots && !pinnedPaths.contains(shotPaths[it] ?: "") &&
+                    folderRule.allows(shotFolders[it] ?: "") &&
+                    (synchronized(shotTimes) { shotTimes[it] } ?: 0L) >= nowS - shotLife() / 1000 }.take((SHOT_MAX - unpinnedImgs).coerceAtLeast(0))
+        }
+        if (liveShots.isNotEmpty()) fillLive(freshLive(liveShots))   // OLD: fillLive(liveShots.filter { not hidden, not pinned })
         hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
         col.addView(hs, ll(-1, -2))
         hs.setOnScrollChangeListener { _, _, _, _, _ -> loadVisibleThumbs(hs, row) }
         hs.post { loadVisibleThumbs(hs, row) }
-        if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 15000L) {
+        if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 2000L) {   // CHANGE [17 Dec 2026]: 2 s (OLD: 15 s, so a screenshot taken just before opening the plate was missing)
             liveBusy = true
             Thread {
-                val found = try { recentShots((sixHours() / 60000L).toInt(), 10) } catch (t: Throwable) { emptyList() }   // [R13] same 6 hours as text
+                val found = try { recentShots((shotLife() / 60000L).toInt(), SHOT_MAX, false) } catch (t: Throwable) { emptyList() }   // [R13] [R18] every folder, at most 10, the time of Settings (OLD: screenshots only, 60 min, 5)
                 // the file path of each picture, to hide a screenshot that is already pinned
                 val paths = HashMap<String, String>()
                 found.forEach { u -> pathOf(u)?.let { paths[u] = it } }
@@ -2293,15 +2595,19 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     // draw them into this tray only if this very plate is still open and has not got them yet
                     if (changed && viewMode == 1 && hs.isAttachedToWindow) {
                         val now = clips.filter { it.kind == 1 }.map { it.data }.toSet()
-                        fillLive(found.filter { !now.contains(paths[it] ?: "") })
+                        // CHANGE [14 Dec 2026]: first take away the live pictures drawn earlier, otherwise old ones stayed and the new
+                        // ones were added after them (OLD: only fillLive, so expired screenshots were never removed).
+                        if (row.childCount > pinnedImgs.size) row.removeViews(pinnedImgs.size, row.childCount - pinnedImgs.size)
+                        fillLive(freshLive(found.filter { !now.contains(paths[it] ?: "") }))
                         hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
                         hs.post { loadVisibleThumbs(hs, row) }
                     }
                 }
             }.start()
         }
-        if (!hasMediaPerm()) {
-            val a = textTile("Tap to allow screenshots here", pal.key)
+        // [R18] Android 14+ "selected photos only" lets the keyboard see just the photos that were picked, so "any folder" needs all photos
+        if (!hasMediaPerm() || Media.isPartial(this)) {
+            val a = textTile(if (hasMediaPerm()) "Android shares only the photos you picked. Tap to allow all photos" else "Tap to allow recent pictures here", pal.key)
             a.setPadding(dp(8), dp(6), dp(8), dp(6))
             a.setOnClickListener {
                 startActivity(Intent(this, PermActivity::class.java).putExtra("kind", "media").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -2374,22 +2680,26 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return a.substring(0, i)
     }
 
-    // CHANGE [13 Dec 2026, fix 2 - space after a picked suggestion]
-    //  WHAT: a space is added after the picked word unless the next character is already a space / new line or a closing mark.
-    //  WHY:  the old rule needed "nothing at all after the cursor". Many apps (web fields, chat boxes) report a hidden
-    //        character there even at the end of the text, so the rule was false and no space came.
-    //  WHEN: after every tap on a suggestion (bar or list), in English, Avro and Bijoy. Never a second space, never before . ,
-    // Some apps (web fields, chat boxes) report a hidden character after the cursor even at the end, so "end of text" was
-    // never true there and no space came. Now: a space unless the next character is already a space / new line or a closing
-    // mark ( . , ; : ! ? ) ] } " ' । ). (OLD: only when nothing at all followed the cursor.)
-    private fun spaceIfAtEnd(ic: InputConnection) {
-        val n = ic.getTextAfterCursor(1, 0)?.toString()
-        if (n.isNullOrEmpty()) { ic.commitText(" ", 1); return }
-        val c = n[0]
-        if (c.isWhitespace()) return
-        if (".,;:!?)]}\"'\u0964\u0965".indexOf(c) >= 0) return
-        ic.commitText(" ", 1)
-    }
+    /**
+     * The space (or nothing) that goes after a picked word, decided from what stood after the word BEFORE the edit began.
+     * OWNER REQUIREMENT [R17] (README): tapping a suggestion must give "word " everywhere, also in browsers.
+     *
+     * HISTORY: [13 Dec 2026] the rule "a space only when NOTHING follows the cursor" failed in web fields and chat boxes, which report a hidden
+     *  character after the cursor even at the end; it became "a space unless the next character is whitespace or a closing mark".
+     * CHANGE [17 Dec 2026, owner: "Gboard adds the space in browsers, AnyBoard does not; apps that worked now show bugs"]
+     *  WHAT: (1) [next] is the character right after the replaced word, read from ONE snapshot taken before anything is changed (null = the
+     *        editor reports nothing there = end of the text). (2) Only a plain space or a closing / ending sign stops the space; a LINE
+     *        BREAK, a non-breaking space or an invisible character does not (OLD: any whitespace stopped it). (3) The word and its space
+     *        are committed as ONE text (see pick), not word first, space after.
+     *  WHY:  OLD: the keyboard changed the text first and then asked "what is after the cursor?". A browser (and other editors that report
+     *        their state a moment late) answered with the state from BEFORE the edit, or with a line break / placeholder after the last
+     *        line, so the rule decided "no space"; in other apps the late answer produced doubled or missing spaces. Asking once before
+     *        the edit, and committing "word " in one piece, cannot depend on a late answer. This is also what Gboard does (it commits the
+     *        chosen word together with its space).
+     *  WHEN: every tap on a suggestion (bar, "more" list) in English, Bijoy and Avro.
+     */
+    private fun tailAfterPick(next: Char?): String =
+        if (next == null || !(next == ' ' || ".,;:!?)]}\"'\u201D\u2019\u2026\u00BB\u203A\u0964\u0965".indexOf(next) >= 0)) " " else ""
 
     private fun flushAvro() {
         if (buf.isEmpty()) return
@@ -2502,8 +2812,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             fixed = if (w.isNotEmpty()) autoFix(w, startsSentence(w)) else null
             orig = w
             if (fixed != null) {
-                ic.deleteSurroundingText(w.length, 0)
-                ic.commitText("$fixed ", 1)
+                // CHANGE [17 Dec 2026] the replaced word and its space go in as one batch (and one commit), like a tap on a suggestion
+                ic.beginBatchEdit()
+                try {
+                    ic.deleteSurroundingText(w.length, 0)
+                    ic.commitText("$fixed ", 1)
+                } finally { ic.endBatchEdit() }
             } else {
                 ic.commitText(" ", 1)
             }
@@ -2630,7 +2944,77 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 }
             }
         }
-        if (n != sugg) { sugg = n; refreshBar() }
+        // NEW [16 Dec 2026, R22] the emoji hint is worked out together with the suggestions (same 60 ms delay, same off-switches), and the bar
+        // is rebuilt when EITHER of them changed.
+        val hint = if (suggestOk && page == 0 && prefs.emojiSuggest) emojiHintsNow() else emptyList()
+        if (n != sugg || hint != emojiHint) { sugg = n; emojiHint = hint; refreshBar() }
+    }
+
+    /**
+     * NEW [16 Dec 2026] OWNER REQUIREMENT [R22] (README): emojis that fit the word the user is typing, taken from the keyboard's own emoji
+     * list (Emoji.suggest). Two moments:
+     *   1. the cursor is at the END of a word being typed (happy|)   -> emojis for that word, shown next to the suggestions
+     *   2. a space was just typed after a finished word (happy |)    -> emojis for that word, shown instead of the toolbar icons
+     * Nothing is suggested when the cursor is in the middle of a word, in a password / number / web field (suggestOk), on the symbol plate,
+     * or when the switch in Settings is off. Only emojis this phone can draw are offered (emojiShown, the same filter as the emoji plate).
+     */
+    private fun emojiHintsNow(): List<String> {
+        val typing = curWord()
+        val w: String
+        val finished = typing.isEmpty()   // true = the word was finished by a space (only STRONG words suggest then, see Emoji.suggest)
+        if (typing.isNotEmpty()) {
+            if (wordAfter().isNotEmpty()) return emptyList()   // cursor inside a word: the word is not finished
+            w = typing
+        } else {
+            if (mode == Layouts.AVRO && buf.isNotEmpty()) return emptyList()
+            val t = currentInputConnection?.getTextBeforeCursor(40, 0)?.toString() ?: return emptyList()
+            val trimmed = t.trimEnd(' ')
+            if (trimmed.length == t.length || trimmed.isEmpty()) return emptyList()   // only right after a space
+            w = trimmed.takeLastWhile { isWordChar(it) }
+        }
+        if (w.isEmpty()) return emptyList()
+        return Emoji.suggest(w, finished).filter { it in emojiShown }
+    }
+
+    /** A little rounded button with one emoji for the suggestion bar. */
+    private fun emojiChip(e: String): TextView {
+        val tv = TextView(this)
+        tv.text = e
+        tv.textSize = 20f
+        tv.gravity = Gravity.CENTER
+        tv.setSingleLine()
+        tv.background = rr(pal.key, 14f)
+        suggTap(tv) { pickEmoji(e) }
+        return tv
+    }
+
+    /**
+     * The same touch rule as the three suggestion cells (see refreshBar, CHANGE [14 Dec 2026]): the action runs when the finger LIFTS inside
+     * the view, and the bar is not rebuilt while a finger is down on it, so a rebuild can never remove the touched button and lose the tap.
+     */
+    private fun suggTap(v: View, act: () -> Unit) {
+        v.setOnTouchListener { x, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { suggDownAt = SystemClock.uptimeMillis(); x.isPressed = true }
+                MotionEvent.ACTION_UP -> {
+                    x.isPressed = false
+                    val inside = e.x >= 0f && e.x <= x.width && e.y >= 0f && e.y <= x.height
+                    suggDownAt = 0L
+                    if (inside) act() else if (barDirty) refreshBar()
+                }
+                MotionEvent.ACTION_CANCEL -> { x.isPressed = false; suggDownAt = 0L; if (barDirty) refreshBar() }
+            }
+            true
+        }
+    }
+
+    /** Tap on an emoji hint: the word stays, the emoji follows it after a space (and a space after the emoji), like Gboard. */
+    private fun pickEmoji(e: String) {
+        val ic = currentInputConnection ?: return
+        flushAvro()   // Avro: the letters typed so far become the Bangla word first
+        val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        val lead = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+        typeRaw("$lead$e ")
     }
 
     private fun pick(s: String) {
@@ -2641,21 +3025,46 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             ic.deleteSurroundingText(sb.length + 1, 0)
             swipeBest = null
             ic.commitText("$s ", 1)
-        } else if (mode == Layouts.AVRO) {
-            val lit = buf.toString()
-            typed = if (s == lit) "" else Avro.convert(lit)   // the English letters as typed are never "learned"
-            buf.setLength(0)
-            val r = wordAfter()   // [R17] the rest of the word (right of the cursor) is replaced too, not left behind
-            ic.commitText(s, 1)
-            if (r.isNotEmpty()) ic.deleteSurroundingText(0, r.length)
-            spaceIfAtEnd(ic)
         } else {
-            val w = wordBefore()
-            val r = wordAfter()   // [R17] the whole word is replaced; before, the right part stayed and got cut off by a space
-            typed = w + r
-            if (typed.isNotEmpty()) ic.deleteSurroundingText(w.length, r.length)
-            ic.commitText(s, 1)
-            spaceIfAtEnd(ic)
+            // ONE snapshot of what is around the cursor, taken before anything is changed (see tailAfterPick for why)
+            val after = if (selA == selB) (ic.getTextAfterCursor(40, 0)?.toString() ?: "") else ""
+            val r = after.takeWhile { isWordChar(it) }          // [R17] the rest of the word right of the cursor is replaced too
+            val tail = tailAfterPick(after.getOrNull(r.length))
+            if (mode == Layouts.AVRO) {
+                val lit = buf.toString()
+                typed = if (s == lit) "" else Avro.convert(lit)   // the English letters as typed are never "learned"
+                buf.setLength(0)
+                // CHANGE [14 Dec 2026, Avro pick] WHAT: the word being typed is made plain text, taken out explicitly and the choice typed in,
+                //  all in one batch. OLD: commitText(s, 1) only, which replaces the word ONLY if the editor still has it as composing text.
+                //  WHY: when an app had dropped the composing region the chosen word was added after the typed one (a doubled word).
+                // CHANGE [17 Dec 2026] the typed Bangla word is only taken out when it really stands before the cursor (checked BEFORE the
+                //  edit); when it does not (an editor with a late state) the plain commit replaces the composing text, as in the old days.
+                //  Word and space are ONE commit.
+                val shown = Avro.convert(lit)
+                val standsThere = shown.isNotEmpty() && ic.getTextBeforeCursor(shown.length, 0)?.toString() == shown
+                ic.beginBatchEdit()
+                try {
+                    if (standsThere) {
+                        ic.finishComposingText()
+                        ic.deleteSurroundingText(shown.length, r.length)
+                    } else if (r.isNotEmpty()) {
+                        ic.deleteSurroundingText(0, r.length)
+                    }
+                    ic.commitText(s + tail, 1)
+                } finally { ic.endBatchEdit() }
+            } else {
+                val w = (ic.getTextBeforeCursor(40, 0)?.toString() ?: "").takeLastWhile { isWordChar(it) }
+                typed = w + r
+                // CHANGE [14 Dec 2026, English / Bijoy pick] WHAT: delete + commit in one batch, after finishing any composing text. WHY: some
+                //  apps keep their own composing region; a delete / commit in the middle of it could be thrown away or undone by the app.
+                // CHANGE [17 Dec 2026] the word and its space are ONE commit, and w / r / the next character come from the snapshot above.
+                ic.beginBatchEdit()
+                try {
+                    ic.finishComposingText()
+                    if (typed.isNotEmpty()) ic.deleteSurroundingText(w.length, r.length)
+                    ic.commitText(s + tail, 1)
+                } finally { ic.endBatchEdit() }
+            }
         }
         // a mistake or short form that was fixed from the suggestion bar goes into the learned-words file;
         // tapping the typed word itself (the left slot) tells the keyboard "this word is right": it is taught as  word = word

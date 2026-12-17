@@ -65,20 +65,22 @@ object Layouts {
      * The first symbol is the key's own face on the plate, the rest are its extras. Each symbol sits behind exactly one letter
      * key (no letter key repeats a symbol that another letter key already carries):
      *
-     *   q w e r t y u i o p :   ~  :  ;  √  _  -  =  +  [  ]
-     *   a s d f g h j k l   :   "  '  °  ©  <  >  ∆  {  }
+     *   q w e r t y u i o p :   ~  :  ;  √ π µ  _  -  =  +  [  ]
+     *   a s d f g h j k l   :   "  '  °  ©  < ≤  > ≥  ∆  {  }
      *   v b m               :   \  /  ?     (the 4th plate row's last three keys)
-     *   z x c n             :   € £ ¥ ₹ ¢ | “ ” ‘ ’ „ | ≤ ≥ π µ | ¿ ¡ § †   (currencies, typographic quotes, maths, Spanish marks)
+     *   z x c n             :   € £ ¥ ₹ ¢ | “ ” ‘ ’ „ | ← → ↑ ↓ | ¿ ¡ § †   (currencies, typographic quotes, arrows, Spanish marks)
+     *   OWNER REQUEST [16 Dec 2026]: ≤ ≥ π µ mirror the plate (√ π µ on r, < ≤ on g, > ≥ on h) and « ‹ » › sit behind ( ) of the number
+     *   row (Shift), as on the plate. So c, which carried ≤ ≥ π µ before, now carries arrows (no symbol behind two letter keys).
      *
      * Avro and Bijoy read this same table through their `hint` letter, so every Bangla key (plain and shifted) gets the symbols
      * of the English key at its position. Plate-only extras (× ★ on *, № on #, ∞ ‰ on %) sit behind the number row instead.
      * Keep this table and the symbol plate in [build] in sync.
      */
     private val SYM = mapOf(
-        'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±", 'o' to "[", 'p' to "]",
-        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< « ‹", 'h' to "> » ›", 'j' to "∆", 'k' to "{", 'l' to "}",
+        'q' to "~", 'w' to ":", 'e' to ";", 'r' to "√ π µ", 't' to "_", 'y' to "- — –", 'u' to "= ≠ ≈", 'i' to "+ ±", 'o' to "[", 'p' to "]",
+        'a' to "\"", 's' to "' `", 'd' to "° • ¶ ৳", 'f' to "© ® ™ ✓", 'g' to "< ≤", 'h' to "> ≥", 'j' to "∆", 'k' to "{", 'l' to "}",
         'v' to "\\ |", 'b' to "/ ÷", 'm' to "?",
-        'z' to "€ £ ¥ ₹ ¢", 'x' to "“ ” ‘ ’ „", 'c' to "≤ ≥ π µ", 'n' to "¿ ¡ § †"
+        'z' to "€ £ ¥ ₹ ¢", 'x' to "“ ” ‘ ’ „", 'c' to "← → ↑ ↓", 'n' to "¿ ¡ § †"
     )
 
     private val LAT = mapOf(
@@ -164,6 +166,8 @@ object Layouts {
                 i == 2 -> "№"
                 i == 4 -> "∞ ‰"
                 i == 7 -> "× ★"
+                i == 8 -> "« ‹"   // [16 Dec 2026] behind ( : mirrors the symbol plate
+                i == 9 -> "» ›"   // [16 Dec 2026] behind ) : mirrors the symbol plate
                 bn && i == 6 -> "\u0981"   // Shift + hold 7 (&) = ঁ
                 else -> ""
             }
@@ -204,17 +208,22 @@ object Layouts {
             // symbol plate: 4 rows of 10 keys + the bottom row. Every symbol has its own key; a second symbol sits behind it.
             // $ and ৳: the one that matches the keyboard is on the face, the other is behind.
             val cur = if (bn) sk("৳", "$") else sk("$", "৳")
-            rows.add(listOf(sk("!"), sk("@"), sk("#", "№"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*", "× ★"), sk("("), sk(")")))
+            rows.add(listOf(sk("!"), sk("@"), sk("#", "№"), cur, sk("%", "∞ ‰"), sk("^", "↑ ← ↓ →", true), sk("&"), sk("*", "× ★"), sk("(", "« ‹"), sk(")", "» ›")))
+            // OWNER REQUEST [15 Dec 2026]: ≤ ≥ π µ are on the symbol plate, each BEHIND an existing key (hold the key). No key was added or
+            // removed, so the plate of R1 below is unchanged.
+            // OWNER REQUEST [16 Dec 2026] (revision, README R1): µ now sits on √ together with π (OLD: µ behind °); the quote signs « ‹ moved
+            // behind ( and » › behind ) (OLD: « ‹ behind < and » › behind >), so < keeps only ≤ and > only ≥. The same symbols are
+            // behind the matching LETTER keys and number keys (see SYM and the number row above): √ r, < g, > h, ( 9, ) 0.
             // OWNER REQUIREMENT [R1]: 3rd row (10 keys) and 4th row (9 keys + backspace) are the owner's plate. Ask before changing.
             // Every symbol has its own key; a few extras sit behind them.
             rows.add(listOf(
-                sk("~"), sk(":"), sk(";"), sk("√"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("[", "{"), sk("]", "}")
+                sk("~"), sk(":"), sk(";"), sk("√", "π µ"), sk("_"), sk("-", "— –"), sk("=", "≠ ≈"), sk("+", "±"), sk("[", "{"), sk("]", "}")
             ))
             // the backspace is as wide as the average of a normal key and Enter; the other nine keys give the space
             val w9 = (10f - (1f + 1.5f) / 2f) / 9f
             rows.add(listOf(
                 sk("\"", w = w9), sk("'", "`", w = w9), sk("°", "• ¶", w = w9), sk("©", "® ™ ✓", w = w9), sk("\\", "|", w = w9),
-                sk("<", "« ‹", w = w9), sk(">", "» ›", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
+                sk("<", "≤", w = w9), sk(">", "≥", w = w9), sk("/", "÷", w = w9), sk("?", w = w9),
                 Key("", (1f + 1.5f) / 2f, T_DEL, icon = Icons.DEL)
             ))
             rows.add(listOf(Key("ABC", 1.5f, T_ABC, ext = true), Key(",", 1f, T_CHAR, ";"), sp, Key(".", 1f, T_CHAR, "…"), enter))

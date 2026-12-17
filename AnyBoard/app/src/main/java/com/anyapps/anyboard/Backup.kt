@@ -25,7 +25,19 @@ object Backup {
     private const val MARK = ">>> "
 
     /** Shared-storage copy (survives uninstall). Needs file access. */
-    fun autoFile(): File = File(Environment.getExternalStorageDirectory(), "AnyBoard/anyboard_pins.txt")
+    // CHANGE [14 Dec 2026, files folder] WHAT: the shared files now live in  <phone storage>/AnyApps/AnyBoard/  (OLD: <phone storage>/AnyBoard/).
+    // WHY:  the owner moved the AnyBoard folder into a common folder "AnyApps" that holds the files of every app of the AnyApps
+    //       family; the app must read and write where the files really are now.
+    // WHEN: every time the pins file is written or read. If the file is not in the new place but still in the old one, it is copied
+    //       over once (the old one is left alone), so nothing is lost for someone who did not move it.
+    const val SHARED_DIR = "AnyApps/AnyBoard"
+    fun autoFile(): File {
+        val root = Environment.getExternalStorageDirectory()
+        val f = File(root, "$SHARED_DIR/anyboard_pins.txt")
+        val old = File(root, "AnyBoard/anyboard_pins.txt")
+        if (!f.exists() && old.exists()) try { f.parentFile?.mkdirs(); old.copyTo(f) } catch (e: Exception) { Log.w("AnyBoard", "could not copy the pins file over", e) }
+        return f
+    }
 
     private fun localFile(ctx: Context): File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "anyboard_pins.txt")
 
@@ -33,15 +45,16 @@ object Backup {
         if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
         else ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
-    /** the file the user chose in Settings (any folder), if any */
-    private fun chosenUri(ctx: Context): Uri? = Prefs(ctx).s("backup_uri", "").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
+    // OWNER CHOICE [15 Dec 2026]: the extra saving "in a place I choose" is gone: the chosenUri() address, its write in sync() and its read in
+    // restoreOnce() were deleted (not commented out). The pins file is kept in AnyApps/AnyBoard/ (all files access) or, without it, in
+    // the app's own folder. The old preference "backup_uri", if it still exists on a phone, is never read.
 
-    /** Writes the pins file to every place that is set up. Returns a short description of where it went. */
+    /** Writes the pins file to the place that is set up. Returns a short description of where it went. */
     @Synchronized
     fun sync(ctx: Context): String? {
         if (!Prefs(ctx).b("restored", false)) restoreOnce(ctx)   // a pending restore is tried first, so the file never stays stuck waiting for it
         val clips = Store.read(ctx)
-        // SAFETY GATE, intentional: until the old pins file has been read once (restoreOnce), the shared / chosen files are never
+        // SAFETY GATE, intentional: until the old pins file has been read once (restoreOnce), the shared file is never
         // overwritten. A fresh install has no pins yet and would otherwise replace the saved ones with an empty list.
         val safe = Prefs(ctx).b("restored", false)
         var where: String? = null
@@ -51,13 +64,6 @@ object Backup {
             f.outputStream().use { write(clips, it) }
             where = f.absolutePath
         } catch (e: Exception) { Log.w("AnyBoard", "sync failed", e) }
-        if (safe) chosenUri(ctx)?.let { u ->
-            try {
-                val os = try { ctx.contentResolver.openOutputStream(u, "wt") } catch (e: Exception) { ctx.contentResolver.openOutputStream(u, "w") }
-                os?.use { write(clips, it) }
-                where = where ?: u.toString()
-            } catch (e: Exception) { Log.w("AnyBoard", "sync failed", e) }
-        }
         if (where == null) try {
             val f = localFile(ctx)
             f.outputStream().use { write(clips, it) }
@@ -92,7 +98,7 @@ object Backup {
         if (lines.isEmpty()) return "The file is empty"
         val head = lines[0].trimStart('\uFEFF').trimEnd('\r')
         if (head.startsWith("ANYBOARD-BACKUP")) return readLegacy(ctx, lines)
-        if (!head.startsWith("ANYBOARD-")) return "This is not an AnyBoard pins file"
+        if (!head.startsWith("ANYBOARD-")) return "This is not an Any Board pins file"
         var ts = 0L
         var body: ArrayList<String>? = null
         fun finishText() {
@@ -158,7 +164,6 @@ object Backup {
             val f = autoFile()
             if (f.exists()) { try { f.inputStream().use { read(ctx, it) }; done = true } catch (e: Exception) { Log.w("AnyBoard", "restoreOnce failed", e) } } else done = true
         }
-        chosenUri(ctx)?.let { u -> try { ctx.contentResolver.openInputStream(u)?.use { read(ctx, it) }; done = true } catch (e: Exception) { Log.w("AnyBoard", "restoreOnce failed", e) } }
         if (done) p.put("restored", true)
     }
 }

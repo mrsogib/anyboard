@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- CHANGE [16 Dec 2026, Android 14+]: lets Android show "Allow all / Select photos" and tells the app when the user chose
+         "selected photos only" (then the keyboard sees only those photos, see Media.isPartial). Ignored below Android 14. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -16,11 +19,26 @@
         </intent>
     </queries>
 
+    <!-- CHANGE [16 Dec 2026, Android 10]: requestLegacyExternalStorage keeps the old file access on Android 10 (API 29) only. WHY: Android 10
+         is the one version where an app that targets 30 or higher is still allowed to opt out of "scoped storage"; without this the pins
+         file and the learned-words file could not be saved in AnyApps/AnyBoard/ on Android 10 (writes are refused). Android 6-9 have no
+         scoped storage; Android 11+ ignore this attribute and use all-files access (MANAGE_EXTERNAL_STORAGE). -->
+    <!-- CHANGE [16 Dec 2026, owner: "the heading covers some part of the top"] WHAT: the app screens (Settings, Key map, Learned words) have
+         NO fixed dark title bar any more; each screen starts with its own heading as the first line of the page, which scrolls away with the
+         page. WHY: the fixed bar (a second "AnyBoard" title, about 11 % of the screen) always sat on top of the page and hid the lines that
+         scrolled under it. HOW: the application theme is the NoActionBar twin of the old theme; every screen adds its heading text and
+         padForSystemBars (SettingsActivity.kt) keeps the page clear of the status bar on Android 15+, where windows are drawn edge to
+         edge. To get the bar back: use Theme.DeviceDefault.Light.DarkActionBar again and delete the heading lines. OWNER REQUIREMENT [R23]. -->
+    <!-- CHANGE [17 Dec 2026, owner request] OWNER REQUIREMENT [R24] (README): the name people SEE is "Any Board" (two words): the app label
+         here and on the keyboard service below, the Settings heading and buttons, the learned-words file text. WHAT STAYS "AnyBoard" on purpose:
+         the package com.anyapps.anyboard, every class and file name, the folder AnyApps/AnyBoard/, the file names anyboard_*.txt, the log tags and
+         the pins-file marker ANYBOARD-: the owner wants the directory structure exactly as it is, and old backups must still be found. -->
     <application
+        android:requestLegacyExternalStorage="true"
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
-        android:label="AnyBoard"
-        android:theme="@android:style/Theme.DeviceDefault.Light.DarkActionBar">
+        android:label="Any Board"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <activity
             android:name=".SettingsActivity"
             android:exported="true">
@@ -48,7 +66,7 @@
         <service
             android:name=".AnyBoardService"
             android:exported="true"
-            android:label="AnyBoard"
+            android:label="Any Board"
             android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
                 <action android:name="android.view.InputMethod" />

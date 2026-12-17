@@ -22,6 +22,12 @@ class LearnedActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(dp(12), dp(10), dp(12), dp(10))
+        // CHANGE [16 Dec 2026, R23] the heading is the first line of the page; there is no fixed title bar any more
+        val head = TextView(this)
+        head.text = "Learned words"
+        head.textSize = 26f
+        head.setPadding(dp(4), dp(4), 0, dp(8))
+        root.addView(head)
         val hint = TextView(this)
         hint.text = "typed = right, one per line (a mistake or a short form on the left, the word you want on the right).\n" +
             "A word on its own line = a correct word. [English] is for English, [Bangla] for Bijoy and Avro together. Lines with # are ignored.\nFile: " + d.learnedPath()
@@ -47,5 +53,6 @@ class LearnedActivity : Activity() {
         bt("Close") { finish() }
         root.addView(row)
         setContentView(root)
+        padForSystemBars(root)   // targetSdk 36: edge to edge, see padForSystemBars in SettingsActivity.kt
     }
 }
