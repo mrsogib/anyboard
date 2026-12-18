@@ -31,6 +31,10 @@ object Backup {
     // WHEN: every time the pins file is written or read. If the file is not in the new place but still in the old one, it is copied
     //       over once (the old one is left alone), so nothing is lost for someone who did not move it.
     const val SHARED_DIR = "AnyApps/AnyBoard"
+    // CHANGE [18 Dec 2026, owner request: "fix the deprecation warnings"] Environment.getExternalStorageDirectory() is deprecated since API 29, but it is the
+    //  only way to reach the visible folder AnyApps/AnyBoard/ (the owner's own files, needs "all files access" on Android 11+; without it the app's own folder
+    //  is used). Its replacement (app-specific folders, MediaStore) cannot serve a folder the owner reads and edits by hand, so the call stays and the warning is silenced.
+    @Suppress("DEPRECATION")
     fun autoFile(): File {
         val root = Environment.getExternalStorageDirectory()
         val f = File(root, "$SHARED_DIR/anyboard_pins.txt")

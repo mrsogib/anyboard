@@ -88,6 +88,11 @@ class Prefs(ctx: Context) {
     val barDp get() = i("bar", DEF_BAR_DP).coerceIn(20, 48)
     val followSystem get() = b("follow", true)
     val appTheme get() = i("app_theme", 1)   // used when followSystem is off: 0 light, 1 dark, 2 AMOLED
+    /**
+     * NEW [18 Dec 2026, owner request] OWNER REQUIREMENT [R29] (README): "Form" fill-up mode, the toggle at the far right of the toolbar (visible on the clipboard
+     * plate only). ON = every time the keyboard opens it shows the clipboard plate scrolled to the pinned items; OFF (default) = it opens on the keys.
+     */
+    val formMode get() = b("form_mode", false)
     val showAvro get() = b("show_avro", true)
     val showBijoy get() = b("show_bijoy", true)
 }

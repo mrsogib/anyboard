@@ -28,6 +28,9 @@ object Haptics {
      * strength 0..100 -> 27..95 ms and amplitude 120..255 (50 % = 60 ms, amplitude 232): about twice the feel of the first version.
      * Phones without amplitude control get a slightly longer pulse. false = no vibrator.
      */
+    // CHANGE [18 Dec 2026, owner request: "fix the deprecation warnings"] Vibrator.vibrate(long) is deprecated since API 26. It is called only in the
+    //  `else` branch for Android 6 - 7 (minSdk 23), where the new VibrationEffect does not exist, so the call is correct and the warning is silenced here.
+    @Suppress("DEPRECATION")
     fun pulse(v: Vibrator?, strength: Int): Boolean {
         if (v == null || !v.hasVibrator()) return false
         val ms = (18L + strength * 45L / 100L) * 3L / 2L
@@ -62,6 +65,9 @@ class KeyboardView(ctx: Context) : View(ctx) {
         fun onAction(k: Key)
         fun onDelete()
         fun onCursor(dir: Int, select: Boolean)
+        // NEW [18 Dec 2026, owner request, R26] a fast tick of the Space selection slide while the finger is PAST the Space key: [words] whole words
+        // in direction [dir] (the one-character tick is onCursor). Default = nothing, so a listener that does not know it keeps working.
+        fun onCursorWords(dir: Int, words: Int) {}
         // Called when a Space press ends or a new Space press starts, so the service can forget the drag of the last one.
         fun onCursorEnd() {}
         fun onSpaceHold()
@@ -120,6 +126,47 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private var dblDrag = false
     private var lastSpaceUp = 0L
     private val path = StringBuilder()
+
+    // NEW [18 Dec 2026, owner request, R26] Space selection slide PAST the key (double tap, then hold and slide): while the finger is left or right of the
+    // Space key the selection keeps growing by itself, and the speed depends on how far the finger is from the key towards the end of the keyboard:
+    //   first third  = one character per tick (70 ms)      middle third = one word per tick (180 ms)      last third (near the keyboard end) = three words per tick (190 ms)
+    // The tick repeats while the finger rests there; back over the key, the normal distance stepping goes on from that point.
+    private var edgeActive = false
+    private var edgeDir = 0
+    private var edgeLevel = 1
+    private val edgeRun = object : Runnable {
+        override fun run() {
+            if (!edgeActive) return
+            try {
+                when (edgeLevel) {
+                    1 -> listener?.onCursor(edgeDir, true)
+                    2 -> listener?.onCursorWords(edgeDir, 1)
+                    else -> listener?.onCursorWords(edgeDir, 3)
+                }
+            } catch (t: Throwable) { Log.w("AnyBoard", "edge slide failed", t) }
+            handler.postDelayed(this, when (edgeLevel) { 1 -> 70L; 2 -> 180L; else -> 190L })
+        }
+    }
+
+    private fun stopEdge() {
+        edgeActive = false
+        handler.removeCallbacks(edgeRun)
+    }
+
+    /** The finger is [x] px from the left, outside the Space key [r]: pick direction and speed level, and start the repeat if it is not running. */
+    private fun edgeSlide(x: Float, r: RectF) {
+        val dir = if (x > r.right) 1 else -1
+        val over = if (dir > 0) x - r.right else r.left - x
+        val room = if (dir > 0) width - r.right else r.left            // from the key edge to the end of the keyboard
+        val frac = if (room <= 1f) 1f else (over / room).coerceIn(0f, 1f)
+        edgeDir = dir
+        edgeLevel = if (frac < 0.34f) 1 else if (frac < 0.67f) 2 else 3
+        if (!edgeActive) {
+            edgeActive = true
+            handler.removeCallbacks(edgeRun)
+            handler.post(edgeRun)
+        }
+    }
 
     // long-press popup (grid of alternates)
     private var altPop: PopupWindow? = null
@@ -355,6 +402,12 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 spX = downX
                 handler.removeCallbacks(longRun)
             }
+            // NEW [18 Dec 2026, R26] only the double-tap slide (it selects) goes on by itself past the Space key; the plain cursor slide is unchanged.
+            if (dblDrag) {
+                val sr = rects[down]
+                if (x < sr.left || x > sr.right) { edgeSlide(x, sr); spX = x; return }
+                if (edgeActive) { stopEdge(); spX = x }   // back over the key: stepping by distance continues from here
+            }
             val step = 14f * d
             while (abs(x - spX) >= step) {
                 val dir = if (x > spX) 1 else -1
@@ -415,6 +468,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private fun finish() {
         handler.removeCallbacks(longRun)
         handler.removeCallbacks(delRun)
+        stopEdge()   // [R26]
         hidePreview()
         if (down in keys.indices) {
             val k = keys[down]
@@ -442,6 +496,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     }
 
     private fun reset() {
+        stopEdge()   // [R26]
         down = -1; pressed = -1; pid = -1
         consumed = false; spaceSwiped = false; swiping = false
         path.setLength(0)
@@ -452,6 +507,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private fun cancelAll() {
         handler.removeCallbacks(longRun)
         handler.removeCallbacks(delRun)
+        stopEdge()   // [R26]
         hidePreview()
         reset()
     }

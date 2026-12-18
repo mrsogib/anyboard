@@ -674,6 +674,9 @@ object LearnedFile {
 
     // CHANGE [14 Dec 2026, files folder] WHAT / WHY / WHEN: same as Backup.autoFile: the file is now in AnyApps/AnyBoard/ (OLD: AnyBoard/); a
     // file that is still only in the old place is copied over once, every time the learned-words file is opened.
+    // CHANGE [18 Dec 2026, owner request: "fix the deprecation warnings"] same reason as Backup.autoFile: getExternalStorageDirectory() is deprecated since
+    //  API 29 but is the only way to reach the visible folder the owner edits by hand; the warning is silenced, the behaviour is unchanged.
+    @Suppress("DEPRECATION")
     private fun shared(): File {
         val root = Environment.getExternalStorageDirectory()
         val f = File(root, "${Backup.SHARED_DIR}/$NAME")

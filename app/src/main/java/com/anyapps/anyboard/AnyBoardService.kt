@@ -93,6 +93,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // selEnd = the moving end WE last wrote with setSelection (-1 = unknown, e.g. after the editor moved it with a key).
     private var selAnchor = -1
     private var selEnd = -1
+    // NEW [18 Dec 2026, R25] does THIS editor accept a REVERSED selection, setSelection(anchor, end) with anchor > end (selecting backwards)?
+    //  revChecked = the first backward write of this field was tested; revBad = the editor did not keep it (some web / custom editors
+    //  ignore or normalise a reversed range), so from then on the range is always written in plain order (see writeSel). Reset for every field.
+    private var revChecked = false
+    private var revBad = false
     private var selA = 0
     private var selB = 0
     private var forceNum = false
@@ -102,6 +107,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var fixNew = ""
     private var noFixWord = ""          // a word the user just restored: not corrected again
     private var clipSelMode = false
+    // NEW [18 Dec 2026, R27 / R29 / R30] arrangeMode = the pinned items are being dragged into a new order; clipToPinned = the next time the clipboard plate is
+    // drawn it scrolls to the pinned section (Form mode); clipHint = a clipboard text that starts with what is being typed (offered in the bar);
+    // hintOk = clipboard hints are allowed in this field (never in password fields).
+    private var arrangeMode = false
+    private var clipToPinned = false
+    private var clipHint: Clip? = null
+    private var hintOk = true
     private val clipSel = HashSet<Clip>()
     private var sentStart = false   // cursor is at the start of a sentence (field start, new line, after ". ")
     private var shotBusy = false
@@ -202,9 +214,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         super.onStartInputView(info, restarting)
         buf.setLength(0)
         swipeBest = null
-        viewMode = 0
+        // CHANGE [18 Dec 2026, owner request, R29] Form mode ON = the keyboard opens on the clipboard plate, scrolled to the pinned items, every time it
+        //  is opened; OFF = the keys, as before. WHY: filling a form means pasting the same pinned items (name, e-mail, address ...) again and again.
+        //  (OLD: viewMode = 0 always.)
+        arrangeMode = false; clipSelMode = false; clipSel.clear()
+        if (prefs.formMode) { viewMode = 1; clipToPinned = true } else viewMode = 0
         selMode = false
         selAnchor = -1; selEnd = -1
+        revChecked = false; revBad = false   // [R25] every new field is a new editor: test its backward-selection support again
         lock = false
         tapState = 0
         autoUp = false
@@ -218,6 +235,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         syncClipboard()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val v = info.inputType and InputType.TYPE_MASK_VARIATION
+        hintOk = !(cls == InputType.TYPE_CLASS_TEXT && (v == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            v == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || v == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))   // [R30] no clipboard hints in password fields
+        clipHint = null
         suggestOk = cls == InputType.TYPE_CLASS_TEXT &&
             v != InputType.TYPE_TEXT_VARIATION_PASSWORD &&
             v != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD &&
@@ -500,6 +520,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 else o.setRoundRect(0, 0, v.width, v.height + radius.toInt(), radius)
             }
         }
+        // CHANGE [18 Dec 2026, owner request, R33] WHAT: in ONE-HANDED mode the panel has 8 dp of its own colour at its left and right end, so the rounded corners
+        //  are the ends of the PLATE and the keys no longer sit right in the curve. WHY: the keys ran to the very edge of the 82 % wide panel and the corner radius
+        //  cut into them. The floating and the full-width keyboards are NOT changed (an earlier version of this change wrongly padded the floating panel).
+        //  (OLD: no padding.)
+        if (!floating && one != 0) pn.setPadding(dp(8), 0, dp(8), 0)
         if (floating) pn.elevation = dp(8).toFloat()
         val r = FrameLayout(this)
         root = r
@@ -708,7 +733,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val k = kv ?: return
         bd.removeAllViews()
         val v: View = when (viewMode) {
-            1 -> clipView()
+            1 -> if (arrangeMode) arrangeView() else clipView()
             2 -> menuView()
             8 -> moreView()
             3 -> editView()
@@ -817,7 +842,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             else { selMode = false; selAnchor = -1; selEnd = -1; viewMode = 3; renderBody() }
             "voice" -> startVoice()
             "clip" -> if (viewMode == 1) { viewMode = 0; renderBody() }   // the clipboard icon opens and closes the plate
-            else { clipSelMode = false; clipSel.clear(); clipScrollY = 0; viewMode = 1; renderBody() }
+            else { clipSelMode = false; arrangeMode = false; clipSel.clear(); clipScrollY = 0; viewMode = 1; renderBody() }
             "float" -> toggleFloat()
             "onehand" -> cycleOne()
             "theme" -> { prefs.put("amoled", !prefs.amoled); setInputView(build()) }
@@ -843,10 +868,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val menuBtn = pill(Icons.GRID, viewMode == 2)   // always the same 4-square icon, on every plate
         menuBtn.setOnClickListener {
             selMode = false; selAnchor = -1; selEnd = -1
+            arrangeMode = false; clipSelMode = false   // [R27] leaving the clipboard plate ends arranging / marking
             viewMode = if (viewMode == 0) 2 else 0
             renderBody()
         }
         b.addView(menuBtn, mgn(ll(tbw, -1), 2))
+        // NEW [18 Dec 2026, owner request, R28] while items are marked in the clipboard (or pinned items are arranged) the TOOLBAR carries the count and the
+        // buttons (All / Pin / Unpin / Delete / Done); the plate keeps all its room for the items. (OLD: a 34 dp row on top of the plate, clipBar.)
+        if (viewMode == 1 && (clipSelMode || arrangeMode)) { clipToolbar(b); return }
         if (sugg.size == 3 && (viewMode == 0 || viewMode == 8)) {   // the suggestion bar is always on
             sugg.forEachIndexed { i, s ->
                 val tv = TextView(this)
@@ -882,6 +911,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 }
                 b.addView(tv, ll(0, -1, 1f))
             }
+            // NEW [18 Dec 2026, R30] a clipboard text that starts with what is typed (pinned ones first) sits after the three words
+            clipHint?.let { b.addView(clipChip(it, panelW() / 4), mgn(ll(-2, -1), 2)) }
             // NEW [16 Dec 2026, R22] emoji hints sit after the three word suggestions (they never take a word's place)
             emojiHint.forEach { b.addView(emojiChip(it), mgn(ll(dp(36), -1), 2)) }
             // Gboard-style arrow: opens a list of 5-10 more matches for the word being typed (only when there are some)
@@ -893,31 +924,23 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }
             return
         }
+        // NEW [18 Dec 2026, R30] no word suggestions (e-mail / web / number field ...) but a clipboard text matches what is typed: offer it alone
+        val ch0 = clipHint
+        if (ch0 != null && viewMode == 0) {
+            b.addView(View(this), ll(0, -1, 1f))
+            b.addView(clipChip(ch0, panelW() * 6 / 10), mgn(ll(-2, -1), 2))
+            b.addView(View(this), ll(0, -1, 1f))
+            return
+        }
         var chips = 0
         if (viewMode == 0 && sentStart) {
-            val area = (panelW() * 0.45f).toInt()                 // chips together never take more than ~45% of the keyboard width
+            // CHANGE [18 Dec 2026, owner request, R30] the order left to right is: recent picture, copied text, clipboard icon (OLD: text, then picture,
+            //  no icon). The icon opens the clipboard plate at once, because the newest item is not always the one wanted.
+            val area = (panelW() * 0.45f).toInt() + tbw   // the chips keep the old width; the icon button comes on top
             val su = freshShot()
             val shotW = if (su != null) dp(40) else 0
             val ct = freshText()
             if (su != null || ct != null) b.addView(View(this), ll(0, -1, 1f))   // chips sit in the middle of the bar
-            if (ct != null) {
-                val tv = TextView(this)
-                val one = ct.data.replace('\n', ' ')
-                tv.text = one.take(60)
-                tv.textSize = 13f
-                tv.setTextColor(pal.text)
-                tv.gravity = Gravity.CENTER
-                tv.setSingleLine()
-                tv.ellipsize = TextUtils.TruncateAt.END
-                tv.maxWidth = (area - shotW - dp(12)).coerceAtLeast(dp(60))
-                tv.background = rr(pal.key, 16f)
-                tv.setPadding(dp(10), 0, dp(10), 0)
-                tv.setOnClickListener { chipUsedTs = ct.ts; typeRaw(ct.data) }
-                val lp = ll(-2, -1)
-                lp.setMargins(dp(3), dp(3), dp(3), dp(3))
-                b.addView(tv, lp)
-                chips++
-            }
             if (su != null) {
                 val iv = ImageView(this)
                 iv.scaleType = ImageView.ScaleType.CENTER_CROP
@@ -929,6 +952,29 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 lp.setMargins(dp(3), dp(2), dp(3), dp(2))
                 b.addView(iv, lp)
                 chips++
+            }
+            if (ct != null) {
+                val tv = TextView(this)
+                val one = ct.data.replace('\n', ' ')
+                tv.text = one.take(60)
+                tv.textSize = 13f
+                tv.setTextColor(pal.text)
+                tv.gravity = Gravity.CENTER
+                tv.setSingleLine()
+                tv.ellipsize = TextUtils.TruncateAt.END
+                tv.maxWidth = (area - shotW - tbw - dp(12)).coerceAtLeast(dp(60))
+                tv.background = rr(pal.key, 16f)
+                tv.setPadding(dp(10), 0, dp(10), 0)
+                tv.setOnClickListener { chipUsedTs = ct.ts; typeRaw(ct.data) }
+                val lp = ll(-2, -1)
+                lp.setMargins(dp(3), dp(3), dp(3), dp(3))
+                b.addView(tv, lp)
+                chips++
+            }
+            if (su != null || ct != null) {
+                val ci = pill(Icons.CLIP, false)
+                ci.setOnClickListener { runOpt("clip") }
+                b.addView(ci, mgn(ll(tbw, -1), 2))
             }
             if (chips > 0) b.addView(View(this), ll(0, -1, 1f))
         }
@@ -943,7 +989,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (chips == 0) {
             val shown = prefs.order().filter { id -> prefs.opt("tb", id) && !(id == "resize" && prefs.floating) }
             // every button has the same precise width; the free width is shared out evenly between them
-            val room = panelW() - tbw - dp(4)
+            // NEW [18 Dec 2026, R29] the right end of the toolbar is a fixed slot for the Form button; the slot is ALWAYS reserved (a plain empty view while the
+            // button is hidden), so the tool icons never move when the button appears on the clipboard plate.
+            val room = panelW() - tbw - dp(4) - tbw
             val pw = if (shown.isEmpty()) tbw else minOf(tbw, room / shown.size - dp(8)).coerceAtLeast(dp(20))
             shown.forEach { id ->
                 b.addView(View(this), ll(0, -1, 1f))
@@ -951,8 +999,82 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 v.setOnClickListener { runOpt(id) }
                 b.addView(v, mgn(ll(pw, -1), 2))
             }
-            if (shown.isNotEmpty()) b.addView(View(this), ll(0, -1, 1f))
+            b.addView(View(this), ll(0, -1, 1f))
+            b.addView(if (viewMode == 1) formButton() else View(this), ll(tbw, -1))
         }
+    }
+
+    /**
+     * NEW [18 Dec 2026, owner request] OWNER REQUIREMENT [R29] (README): the "Form" toggle, far right of the toolbar, visible on the clipboard plate only.
+     * Icon with the small word "Form" under it; ON = green, OFF = the app's accent colour. ON makes the keyboard open on the clipboard plate scrolled to
+     * the pinned items every time it is opened (onStartInputView); OFF opens on the keys.
+     */
+    private fun formButton(): View {
+        val on = prefs.formMode
+        val c = if (on) (if (isNight()) 0xFF4CD27A.toInt() else 0xFF1E9E4F.toInt()) else pal.accent
+        val f = LinearLayout(this)
+        f.orientation = LinearLayout.VERTICAL
+        f.gravity = Gravity.CENTER
+        f.addView(IconView(this, Icons.LIST, c, 0, 0.38f), ll(-1, 0, 1f))
+        val t = TextView(this)
+        t.text = "Form"
+        t.textSize = 9f
+        t.setTextColor(c)
+        t.gravity = Gravity.CENTER
+        t.setSingleLine()
+        t.setPadding(0, 0, 0, dp(2))
+        f.addView(t, ll(-1, -2))
+        f.setOnClickListener { prefs.put("form_mode", !prefs.formMode); refreshBar() }
+        return f
+    }
+
+    /** NEW [18 Dec 2026, R30] a clipboard text offered in the bar while typing; a tap replaces what was typed with the whole text. */
+    private fun clipChip(c: Clip, maxW: Int): TextView {
+        val tv = TextView(this)
+        tv.text = c.data.replace('\n', ' ').take(40)
+        tv.textSize = 13f
+        tv.setTextColor(pal.text)
+        tv.gravity = Gravity.CENTER
+        tv.setSingleLine()
+        tv.ellipsize = TextUtils.TruncateAt.END
+        tv.maxWidth = maxW
+        tv.background = rr(pal.key, 16f)
+        tv.setPadding(dp(10), 0, dp(10), 0)
+        suggTap(tv) { pickClip(c) }
+        return tv
+    }
+
+    /** The text typed so far in this word / token: everything after the last white space before the cursor (at most 60 characters). */
+    private fun tokenBefore(): String {
+        val t = currentInputConnection?.getTextBeforeCursor(60, 0)?.toString() ?: return ""
+        return t.takeLastWhile { !it.isWhitespace() }
+    }
+
+    /** NEW [18 Dec 2026, R30] the first clipboard text (pinned first, then the newest) that starts with the 2+ characters typed; null if none. */
+    private fun clipHintNow(): Clip? {
+        if (!hintOk || page != 0 || selA != selB) return null
+        val tok = if (mode == Layouts.AVRO && buf.isNotEmpty()) Avro.convert(buf.toString()) else tokenBefore()
+        if (tok.length < 2 || tok.length > 40) return null
+        val pins = clips.filter { it.kind == 0 && it.pin }
+        val rec = clips.filter { it.kind == 0 && !it.pin }.sortedByDescending { it.ts }
+        return (pins + rec).firstOrNull { val x = it.data.trim(); x.length > tok.length && x.startsWith(tok, ignoreCase = true) }
+    }
+
+    private fun pickClip(c: Clip) {
+        val ic = currentInputConnection ?: return
+        val tok: String
+        if (mode == Layouts.AVRO && buf.isNotEmpty()) { tok = Avro.convert(buf.toString()); buf.setLength(0) } else tok = tokenBefore()
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            if (tok.isNotEmpty()) ic.deleteSurroundingText(tok.length, 0)
+            ic.commitText(c.data, 1)
+        } finally { ic.endBatchEdit() }
+        swipeBest = null
+        clipHint = null
+        sugg = emptyList()
+        afterType(true)
+        refreshBar()
     }
 
     /** Is the plate / mode behind this toolbar icon switched on right now? (Its button then keeps a background.) */
@@ -1521,14 +1643,21 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     // WHEN: every Select plate arrow, every step of the Space slide, every Up / Down / Home / End with Select on.
     // The old anchorFor() is kept below as a comment.
     // =====================================================================================================================
+    // CHANGE [18 Dec 2026, owner request, R25] WHAT: the anchor rules are cut down to three, and the anchor is never "guessed" from an end that merely
+    //  equals the old one. A: no selection = the caret is the anchor (the selection starts here, and stays here). B: the selection is exactly
+    //  the one THIS keyboard wrote last (selAnchor .. selEnd, either order) = our remembered anchor is right, whatever the editor reports.
+    //  C: any other selection (made by a finger, the app, Select all ...) = the editor's own start (rs): its real base when it keeps the
+    //  direction, the left end when it reports the range in plain order.
+    //  WHY: the old rules R-C / R-D / R-E trusted the editor's direction and an anchor that could still be one end "by accident". In an editor that
+    //  normalises a backward range this flipped the anchor on the first Left / Up, and a selection started backwards then jumped or did nothing, while
+    //  Right / Down (forward ranges, always in plain order) worked. The anchor now only changes when something ELSE changed the selection.
+    //  WHEN: before every move of the moving end (Select plate arrows, Space slide, Up / Down / Home / End with Select on).
+    //  (OLD: R-C `sel.rs > sel.re -> sel.rs`, R-D `selAnchor == sel.s || selAnchor == sel.e -> selAnchor`, R-E `else -> sel.rs`.)
     private fun resolveAnchor(sel: SelSnap): Int {
-        val a = when {
-            sel.s == sel.e -> sel.s                                                                              // R-A
-            selAnchor >= 0 && selEnd >= 0 && minOf(selAnchor, selEnd) == sel.s && maxOf(selAnchor, selEnd) == sel.e -> selAnchor   // R-B
-            sel.rs > sel.re -> sel.rs                                                                            // R-C
-            selAnchor == sel.s || selAnchor == sel.e -> selAnchor                                                // R-D
-            else -> sel.rs                                                                                       // R-E
-        }
+        if (sel.s == sel.e) { selAnchor = sel.s; selEnd = sel.s; return sel.s }                                  // rule A
+        val a = if (selAnchor >= 0 && selEnd >= 0 && minOf(selAnchor, selEnd) == sel.s && maxOf(selAnchor, selEnd) == sel.e) selAnchor   // rule B
+                else sel.rs                                                                                       // rule C
+        if (a != selAnchor) selEnd = -1   // a selection we did not write: the moving end is not ours to remember yet
         selAnchor = a
         return a
     }
@@ -1537,8 +1666,26 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun movingEnd(sel: SelSnap, anchor: Int): Int = if (sel.s == sel.e) sel.s else if (anchor == sel.s) sel.e else sel.s
 
     /** The ONE way this keyboard writes a selection: anchor first, moving end second, and both remembered (see R-B). */
+    // CHANGE [18 Dec 2026, owner request, R25] WHAT: a selection that grows to the LEFT (end < anchor) is written reversed, setSelection(anchor, end), the
+    //  first time in a field; the keyboard then reads the selection back once. If the editor did not keep exactly that range (it ignored or
+    //  changed the reversed range), the field is marked revBad and from then on EVERY write is in plain order, setSelection(min, max). The
+    //  direction is not lost by that: the anchor and the moving end are remembered here (selAnchor / selEnd) and nothing depends on the editor.
+    //  WHY: Right / Down always write a forward range, which every editor understands. Left / Up write a backward range, and several editors
+    //  (web fields, custom editors) mishandle it: the selection did not start, jumped, or the next step measured from the wrong end. That is exactly
+    //  the "starting a selection with Left / Up is buggy, shrinking it is fine" the owner reported.
+    //  WHEN: every write of a selection by the Select plate, the Space slide and the Up / Down / Home / End keys. A plain caret move is not touched.
+    //  (OLD: ic.setSelection(anchor, end) always, reversed or not.)
     private fun writeSel(ic: InputConnection, anchor: Int, end: Int) {
-        ic.setSelection(anchor, end)
+        if (anchor <= end || revBad) {
+            ic.setSelection(minOf(anchor, end), maxOf(anchor, end))
+        } else {
+            ic.setSelection(anchor, end)
+            if (!revChecked) {
+                revChecked = true
+                val back = readSel(ic)   // answered after the write, in order (an editor that answers late fails the test, which is the safe side)
+                if (back == null || back.s != end || back.e != anchor) { revBad = true; ic.setSelection(end, anchor) }
+            }
+        }
         selAnchor = anchor
         selEnd = end
     }
@@ -1575,12 +1722,45 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
      * separate anchors, and with no extracted text nothing happened at all.
      */
     private fun extendBy(ic: InputConnection, dir: Int) {
-        val sel = readSel(ic)
-        if (sel == null) { sendKey(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_SHIFT_ON); return }
-        val anchor = resolveAnchor(sel)
-        val pos = movingEnd(sel, anchor)
-        val n = graphemeAt(sel.text, pos - sel.base, dir)
-        if (n > 0) writeSel(ic, anchor, maxOf(0, pos + dir * n))   // ONE call: anchor first, new end second
+        moveFocus(dir, 0)   // CHANGE [18 Dec 2026, R25] one shared function for characters and words (OLD: the same steps written out here)
+    }
+
+    /**
+     * NEW [18 Dec 2026, owner request, R25] THE ONE WAY THE MOVING END OF A SELECTION MOVES (Select plate Left / Right, Space slide).
+     * The ANCHOR (the string position where the selection started) never changes; only the moving end goes [dir] (-1 back, +1 forward) by one
+     * character ([words] == 0) or by [words] whole words. Going back over the anchor shrinks the selection to nothing and then selects the
+     * other side, so the first Left from a caret and the first Right behave the same, mirrored. The editor's selection is read live (readSel),
+     * the anchor comes from resolveAnchor, and ONE writeSel sets the result. An editor that gives no text gets its own Shift (+ Ctrl for
+     * words) + arrow key instead.
+     */
+    private fun moveFocus(dir: Int, words: Int) {
+        val ic = currentInputConnection ?: return
+        try {
+            val sel = readSel(ic)
+            if (sel == null) {
+                val code = if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+                repeat(maxOf(1, words)) { sendKey(code, KeyEvent.META_SHIFT_ON or (if (words > 0) KeyEvent.META_CTRL_ON else 0)) }
+                return
+            }
+            val anchor = resolveAnchor(sel)
+            var rel = movingEnd(sel, anchor) - sel.base
+            if (words == 0) {
+                val n = graphemeAt(sel.text, rel, dir)
+                if (n == 0) return   // already at the start / end of the text
+                rel += dir * n
+            } else {
+                repeat(words) { rel = wordEdge(sel.text, rel, dir) }
+            }
+            writeSel(ic, anchor, maxOf(0, sel.base + rel))
+        } catch (e: Exception) { Log.w("AnyBoard", "moveFocus failed", e) }
+    }
+
+    /** Index in [t] after moving from [i] one word in [dir]: forward = end of the next word, back = start of the previous word (spaces and symbols are skipped first). */
+    private fun wordEdge(t: String, i0: Int, dir: Int): Int {
+        var i = i0.coerceIn(0, t.length)
+        if (dir > 0) { while (i < t.length && !isWordCh(t[i])) i++; while (i < t.length && isWordCh(t[i])) i++ }
+        else { while (i > 0 && !isWordCh(t[i - 1])) i--; while (i > 0 && isWordCh(t[i - 1])) i-- }
+        return i
     }
 
     // OLD (commented out, not deleted) - extendBy with a caller-owned anchor:
@@ -1617,6 +1797,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     /** Space double-tap slide: one step of a drag. [dragAnchor] stays fixed until the Space press ends (onCursorEnd). */
     private fun spaceDragStep(dir: Int) {
+        spaceDragWords(dir, 0)   // CHANGE [18 Dec 2026, R26] one character = the same as a word step with 0 words (OLD: the body below was here)
+    }
+
+    /** NEW [18 Dec 2026, owner request, R26] one slide tick of [words] words (0 = one character); the start of a slide is handled once, here. */
+    private fun spaceDragWords(dir: Int, words: Int) {
         val ic = currentInputConnection ?: return
         // CHANGE [14 Dec 2026, anchor] WHAT: the slide uses the shared anchor state like everything else; a new slide forgets the old
         // state once (selAnchor = -1) so the anchor is taken from the caret (rule R-A) after the first space is taken back.
@@ -1626,7 +1811,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             dragAnchor = 0             // only a flag now: "a slide is running"; cleared in onCursorEnd
             selAnchor = -1; selEnd = -1
         }
-        extendBy(ic, dir)   // select AND unselect: going back toward the anchor shrinks it
+        moveFocus(dir, words)   // select AND unselect: going back toward the anchor shrinks it (OLD: extendBy(ic, dir))
     }
 
     /**
@@ -1663,18 +1848,39 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // Selecting: Shift + the key. The editor extends its own selection from its anchor, so there is no collapse (no blink)
         // and the editor's own line wrapping is used. Works for Up / Down / Home / End.
         if (select) {
-            // CHANGE [@D@, anchor] WHAT: before the editor extends the selection with Shift + key, its base is set to OUR anchor
-            // (only if it is not already), and afterwards the exact end is marked unknown. WHY: the editor extends from ITS base; if
-            // that was the other end than our anchor, the selection grew from the wrong side and our anchor was forgotten.
-            // OLD: sendKey(code, META_SHIFT_ON) and nothing else.
+            // CHANGE [18 Dec 2026, owner request, R25] WHAT: the editor's own Shift + key is still used when the editor can be told "base = our anchor,
+            //  extent = the moving end" (always for a forward selection, for a backward one only if the editor keeps reversed ranges: revBad). After the
+            //  key the new end is read back and remembered, so the next step knows the exact range (rule B). When the editor cannot take a reversed
+            //  base, the caret is put at the moving end inside ONE batch, the plain key moves it with the editor's own line layout, and the result is
+            //  written as anchor .. new end.
+            //  WHY: Shift + key extends from the EDITOR's base. With a backward selection in an editor that drops the direction that base was the
+            //  wrong end, so Up grew the selection from the wrong side. The batch keeps the highlight from blinking in the middle of the two steps.
+            //  (OLD: base fixed with ic.setSelection(a, m) only when different, then sendKey(code, SHIFT), and selEnd = -1 afterwards.)
             val sel = readSel(ic)
-            if (sel != null) {
-                val a = resolveAnchor(sel)
-                val m = movingEnd(sel, a)
-                if (sel.rs != a || sel.re != m) ic.setSelection(a, m)
-                selAnchor = a; selEnd = -1
+            if (sel == null) { sendKey(code, KeyEvent.META_SHIFT_ON); return }   // the editor tells nothing about its selection: leave it all to the editor
+            val a = resolveAnchor(sel)
+            val m = movingEnd(sel, a)
+            if (a <= m || !revBad) {
+                if (sel.rs != a || sel.re != m) writeSel(ic, a, m)   // make the editor's base our anchor
+                sendKey(code, KeyEvent.META_SHIFT_ON)
+                val after = readSel(ic)
+                selAnchor = a
+                selEnd = when {
+                    after == null -> -1
+                    after.s == after.e -> after.s
+                    after.s == a -> after.e
+                    after.e == a -> after.s
+                    else -> -1   // the editor moved its base: we cannot tell the moving end
+                }
+            } else {
+                ic.beginBatchEdit()
+                try {
+                    ic.setSelection(m, m)   // the caret goes to the moving end
+                    sendKey(code)           // the editor moves it by its own layout
+                    val to = readSel(ic)?.s ?: m
+                    writeSel(ic, a, to)
+                } finally { ic.endBatchEdit() }
             }
-            sendKey(code, KeyEvent.META_SHIFT_ON)
             return
         }
         // OLD (commented out, not deleted): collapsed the caret to the moving end, sent the key, then stretched the selection
@@ -2069,6 +2275,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return fresh
     }
 
+    /**
+     * NEW [18 Dec 2026, owner request, R27] pinning puts the item at the FRONT of the pinned items; the order of the pinned items is the order of the
+     * pinned clips in [clips] (kept by the clips file and the pins file), and the owner can change it by dragging (arrangeView).
+     */
+    private fun pinClip(c: Clip) {
+        if (c.pin) return
+        clips.remove(c)
+        val i = clips.indexOfFirst { it.pin }
+        c.pin = true
+        clips.add(if (i < 0) 0 else i, c)
+    }
+
     private fun deleteClip(c: Clip) {
         clips.remove(c)   // an image pin only removes the link, the picture file itself is never touched
         saveClips()
@@ -2173,6 +2391,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return out
     }
 
+    // CHANGE [18 Dec 2026, owner request: "fix the deprecation warnings"] MediaColumns.DATA is deprecated since API 29. It is still filled by the gallery on every
+    //  Android version for files the app may read, and the pinned-picture feature links pictures BY FILE PATH (R7), so the column is the right tool; the warning is silenced.
+    @Suppress("DEPRECATION")
     private fun pathOf(uriStr: String): String? {
         try {
             contentResolver.query(Uri.parse(uriStr), arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
@@ -2227,6 +2448,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         } catch (t: Throwable) { bm }
     }
 
+    // CHANGE [18 Dec 2026, owner request: "fix the deprecation warnings"] android.media.ExifInterface is deprecated since API 29 in favour of the AndroidX
+    //  library, which the "no extra libraries" owner rule forbids; the platform class still works on every Android, so the warning is silenced.
+    @Suppress("DEPRECATION")
     private fun exifDegrees(path: String): Int = try {
         when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
             ExifInterface.ORIENTATION_ROTATE_90 -> 90
@@ -2300,7 +2524,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     }
 
     // Small popup BESIDE the pressed item: Paste / Pin / Delete / Select. It holds no text of its own.
-    private fun itemMenu(anchor: View, pinned: Boolean, onPaste: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onSelect: (() -> Unit)?): PopupWindow? {
+    private fun itemMenu(anchor: View, pinned: Boolean, onPaste: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onSelect: (() -> Unit)?, onArrange: (() -> Unit)? = null): PopupWindow? {
         closeMenu()
         val loc = IntArray(2)
         anchor.getLocationInWindow(loc)
@@ -2324,6 +2548,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         item(if (pinned) "Unpin" else "Pin") { onPin() }
         item("Delete") { onDelete() }
         if (onSelect != null) item("Select") { onSelect() }
+        if (onArrange != null) item("Arrange") { onArrange() }   // NEW [18 Dec 2026, R27] pinned items only
         col.measure(View.MeasureSpec.makeMeasureSpec(dp(220), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.AT_MOST))
         val w = maxOf(col.measuredWidth, dp(96))
         val h = col.measuredHeight
@@ -2391,7 +2616,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun toggleSel(c: Clip) {
         if (!clipSel.remove(c)) clipSel.add(c)
         paintClip(c)
-        clipCount?.text = "${clipSel.size} selected"
+        clipCount?.text = if (panelW() < dp(340)) "${clipSel.size}" else "${clipSel.size} selected"
     }
 
     private fun startSel(c: Clip) {
@@ -2410,7 +2635,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val pinned = c?.pin == true
         val f = FrameLayout(this)
         f.background = rr(if (pinned) pal.accent else pal.key, 10f)
+        // CHANGE [18 Dec 2026, owner request] WHAT: the cell clips its picture to the same rounded shape as its background (and the picture keeps the 2 dp
+        //  frame). WHY: the picture was drawn with square corners over the rounded background, so it stuck out of its box. (OLD: no clipping.)
+        f.clipToOutline = true
+        f.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, dp(10).toFloat()) }
+        }
         val iv = ImageView(this)
+        iv.cropToPadding = true
         iv.scaleType = ImageView.ScaleType.CENTER_CROP
         iv.setPadding(dp(2), dp(2), dp(2), dp(2))
         f.tag = Pair(src, c != null)   // (source, isFile): decoded later, only if the cell is on screen (loadVisibleThumbs)
@@ -2430,11 +2662,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         f.setOnClickListener { if (clipSelMode && c != null) toggleSel(c) else if (!clipSelMode) paste() }
         f.setOnLongClickListener {
             if (!clipSelMode) itemMenu(f, pinned, onPaste = { paste() }, onPin = {
-                if (c != null) { if (c.pin) unpinClip(c) /* STRICT [R7]: as if copied now */ else c.pin = true; saveClips(); renderBody() } else pinShot(src)
+                if (c != null) { if (c.pin) unpinClip(c) /* STRICT [R7]: as if copied now */ else pinClip(c); saveClips(); renderBody() } else pinShot(src)
             }, onDelete = {
                 if (c != null) deleteClip(c) else hiddenShots.add(src)
                 renderBody()
-            }, onSelect = if (c != null) ({ startSel(c) }) else null)
+            }, onSelect = if (c != null) ({ startSel(c) }) else null,
+                onArrange = if (pinned) ({ arrangeMode = true; renderBody() }) else null)
             true
         }
         return f
@@ -2472,8 +2705,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         f.setOnLongClickListener {
             if (!clipSelMode) {
                 val p = itemMenu(f, c.pin, onPaste = { paste() },
-                    onPin = { if (c.pin) unpinClip(c) /* STRICT [R7]: as if copied now */ else c.pin = true; saveClips(); renderBody() },
-                    onDelete = { deleteClip(c); renderBody() }, onSelect = { startSel(c) })
+                    onPin = { if (c.pin) unpinClip(c) /* STRICT [R7]: as if copied now */ else pinClip(c); saveClips(); renderBody() },
+                    onDelete = { deleteClip(c); renderBody() }, onSelect = { startSel(c) },
+                    onArrange = if (c.pin) ({ arrangeMode = true; renderBody() }) else null)
                 if (p != null) activateCard(f, tv, c)
             }
             true
@@ -2490,35 +2724,139 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         return minOf(lines * dp(17) + dp(10), cap)
     }
 
-    // shown only while marking items
-    private fun clipBar(texts: List<Clip>): View {
-        val r = LinearLayout(this)
-        r.orientation = LinearLayout.HORIZONTAL
-        r.gravity = Gravity.CENTER_VERTICAL
+    /**
+     * NEW [18 Dec 2026, owner request, R28] the controls for marking clipboard items, and for arranging pinned items, live in the TOOLBAR (right of the menu
+     * button): the count, then All / Pin / Unpin / Delete / Done; while arranging, a hint and Done. (OLD: clipBar, a 34 dp row inside the plate.) No Clear
+     * button: wiping everything in one tap is too risky.
+     */
+    private fun clipToolbar(b: LinearLayout) {
+        val narrow = panelW() < dp(340)
+        fun act(t: String, bg: Int, fg: Int, a: () -> Unit) {
+            val v = textTile(t, bg, fg)
+            v.textSize = 11f
+            v.setSingleLine()
+            v.setOnClickListener { a() }
+            val lp = ll(if (narrow) dp(40) else dp(46), dp(28))
+            lp.setMargins(dp(2), 0, dp(2), 0)
+            b.addView(v, lp)
+        }
         val n = TextView(this)
-        n.text = "${clipSel.size} selected"
         n.textSize = 13f
         n.setTextColor(pal.text)
+        n.setSingleLine()
+        n.ellipsize = TextUtils.TruncateAt.END
+        n.gravity = Gravity.CENTER_VERTICAL
         n.setPadding(dp(8), 0, dp(2), 0)
+        if (arrangeMode) {
+            n.text = "Drag a pinned item to move it"
+            b.addView(n, ll(0, -2, 1f))
+            act("Done", pal.accent, onColor(pal.accent)) { arrangeMode = false; renderBody() }
+            return
+        }
+        n.text = if (narrow) "${clipSel.size}" else "${clipSel.size} selected"
         clipCount = n
-        r.addView(n, ll(0, -2, 1f))
-        fun act(t: String, bg: Int = pal.special, fg: Int = pal.specialFg, a: () -> Unit) {
-            val b = textTile(t, bg, fg)
-            b.textSize = 12f
-            b.setOnClickListener { a() }
-            r.addView(b, mgn(ll(dp(52), dp(28)), 2))
+        b.addView(n, ll(0, -2, 1f))
+        act("All", pal.special, pal.specialFg) { clipSel.addAll(clips); renderBody() }
+        act("Pin", pal.special, pal.specialFg) {
+            clips.filter { it in clipSel && !it.pin }.reversed().forEach { pinClip(it) }   // keeps their order, in front of the older pins
+            saveClips(); clipSelMode = false; clipSel.clear(); renderBody()
         }
-        val all = clips.filter { it.kind == 1 || it in texts }
-        act("All") { clipSel.clear(); clipSel.addAll(all); renderBody() }
-        act("Pin") { clipSel.forEach { it.pin = true }; saveClips(); renderBody() }
-        act("Unpin") {
-            val fresh = clipSel.toList().mapNotNull { unpinClip(it) }   // STRICT [R7]: every unpinned item is treated as if copied NOW (new time, top, 6 hours)
-            clipSel.clear(); clipSel.addAll(fresh)
-            saveClips(); renderBody()
+        act("Unpin", pal.special, pal.specialFg) {
+            clipSel.toList().filter { it.pin }.forEach { unpinClip(it) }
+            saveClips(); clipSelMode = false; clipSel.clear(); renderBody()
         }
-        act("Delete") { clips.removeAll(clipSel); clipSel.clear(); saveClips(); renderBody() }
+        act("Delete", pal.special, pal.specialFg) {
+            clipSel.toList().forEach { deleteClip(it) }
+            clipSelMode = false; clipSel.clear(); renderBody()
+        }
         act("Done", pal.accent, onColor(pal.accent)) { clipSelMode = false; clipSel.clear(); renderBody() }
-        return r
+    }
+
+    /**
+     * NEW [18 Dec 2026, owner request, R27] ARRANGE: the pinned items as one list; touch a row and drag it up or down, let go where it should be. The
+     * order is stored in [clips] (the pinned clips swap places among the slots the pinned clips already occupy), so it is kept and backed up with them.
+     */
+    private fun arrangeView(): View {
+        val sv = ScrollView(this)
+        sv.setBackgroundColor(pal.bg)
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        list.setPadding(dp(6), dp(4), dp(6), dp(4))
+        sv.addView(list, FrameLayout.LayoutParams(-1, -2))
+        for (c in clips.filter { it.pin }) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.background = rr(pal.key, 10f)
+            row.tag = c
+            val grip = TextView(this)
+            grip.text = "\u2261"
+            grip.textSize = 22f
+            grip.setTextColor(pal.text)
+            grip.gravity = Gravity.CENTER
+            row.addView(grip, ll(dp(34), -1))
+            if (c.kind == 1) {
+                val iv = ImageView(this)
+                iv.scaleType = ImageView.ScaleType.CENTER_CROP
+                row.addView(iv, mgn(ll(dp(36), dp(36)), 3))
+                loadThumb(c.data, true, iv)
+            }
+            val t = TextView(this)
+            t.text = if (c.kind == 1) "  Picture" else c.data.replace('\n', ' ')
+            t.textSize = 14f
+            t.setTextColor(pal.text)
+            t.setSingleLine()
+            t.ellipsize = TextUtils.TruncateAt.END
+            t.setPadding(dp(4), 0, dp(8), 0)
+            row.addView(t, ll(0, -2, 1f))
+            attachDrag(row, list, sv)
+            list.addView(row, mgn(ll(-1, dp(44)), 2))
+        }
+        return sv
+    }
+
+    private fun attachDrag(row: View, list: LinearLayout, sv: ScrollView) {
+        var downY = 0f
+        var downScroll = 0
+        row.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downY = e.rawY; downScroll = sv.scrollY
+                    v.elevation = dp(8).toFloat(); v.alpha = 0.92f
+                    sv.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    v.translationY = (e.rawY - downY) + (sv.scrollY - downScroll)
+                    val loc = IntArray(2)
+                    sv.getLocationOnScreen(loc)
+                    if (e.rawY < loc[1] + dp(28)) sv.scrollBy(0, -dp(10))
+                    else if (e.rawY > loc[1] + sv.height - dp(28)) sv.scrollBy(0, dp(10))
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val centre = v.top + v.translationY + v.height / 2f
+                    v.translationY = 0f; v.elevation = 0f; v.alpha = 1f
+                    if (e.actionMasked == MotionEvent.ACTION_UP) dropRow(list, v, centre)
+                }
+            }
+            true
+        }
+    }
+
+    /** Puts [v] where its centre ([centre], in the list's coordinates) was let go, and stores the new order of the pinned clips. */
+    private fun dropRow(list: LinearLayout, v: View, centre: Float) {
+        var idx = list.childCount - 1
+        for (i in 0 until list.childCount) {
+            val ch = list.getChildAt(i)
+            if (ch !== v && centre < ch.top + ch.height / 2f) { idx = if (i > list.indexOfChild(v)) i - 1 else i; break }
+        }
+        list.removeView(v)
+        list.addView(v, idx.coerceIn(0, list.childCount), mgn(ll(-1, dp(44)), 2))
+        val order = (0 until list.childCount).mapNotNull { list.getChildAt(it).tag as? Clip }
+        val slots = clips.indices.filter { clips[it].pin }
+        if (order.size == slots.size) {
+            order.forEachIndexed { k, c -> clips[slots[k]] = c }
+            saveClips()
+        }
     }
 
     private fun clipView(): View {
@@ -2531,9 +2869,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         sv.addView(col)
-        // newest first for everything; a pin does not move an item
-        val texts = clips.filter { it.kind == 0 }.sortedByDescending { it.ts }
-        if (clipSelMode) col.addView(clipBar(texts), ll(-1, dp(34)))   // no Clear button: wiping everything in one tap is too risky
+        // CHANGE [18 Dec 2026, owner request, R27] WHAT: the plate has two parts. TOP = the normal (not pinned) items: the picture tray, then the copied texts,
+        //  newest first. BELOW a thin line = the PINNED items: pinned pictures, then pinned texts, in the order the owner arranged (Arrange in the item menu).
+        //  WHY: pinned things were mixed in with the ones just copied. (OLD: one tray with the pinned pictures first, one list of texts with pinned and
+        //  not pinned together. The marking buttons were a row inside the plate; they are in the toolbar now [R28].)
+        val texts = clips.filter { it.kind == 0 && !it.pin }.sortedByDescending { it.ts }
+        val pinTexts = clips.filter { it.kind == 0 && it.pin }
+        val pinImgs = clips.filter { it.kind == 1 && it.pin }
+        var pinMark: View? = null                      // the line above the pinned part: where Form mode scrolls to
+        var follow = clipToPinned                      // keep the pinned part in view until the owner scrolls (the picture tray may fill in later)
+        clipToPinned = false
 
         // ---- image tray: pinned pictures first, then unpinned ones that are still inside their 6 hours, then up to 10 of the latest
         // screenshots. OWNER REQUIREMENT [R13] (README): screenshots show only for the SAME 6 hours as copied text; nothing older
@@ -2542,9 +2887,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // CHANGE [14 Dec 2026] unpinned pictures older than 60 minutes are not listed even if the keyboard has been running since
         // (OLD: no age check at draw time, only when the clips were loaded).
         val nowMs = System.currentTimeMillis()
-        val pinnedImgs = clips.filter { it.kind == 1 && (it.pin || nowMs - it.ts <= shotLife()) }.sortedWith(compareByDescending<Clip> { it.pin }.thenByDescending { it.ts })
-        val unpinnedImgs = pinnedImgs.count { !it.pin }
-        val pinnedPaths = pinnedImgs.map { it.data }.toSet()
+        // CHANGE [18 Dec 2026, R27] the tray holds only NOT pinned pictures; pinned pictures are in the pinned part below. (OLD: pinned first, here.)
+        val pinnedImgs = clips.filter { it.kind == 1 && !it.pin && nowMs - it.ts <= shotLife() }.sortedByDescending { it.ts }
+        val unpinnedImgs = pinnedImgs.size
+        val pinnedPaths = (pinnedImgs + pinImgs).map { it.data }.toSet()   // a live screenshot that is already kept (pinned or not) is not shown twice
         val hs = HorizontalScrollView(this)
         hs.isHorizontalScrollBarEnabled = false
         val row = LinearLayout(this)
@@ -2585,7 +2931,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     val changed = found != liveShots
                     liveShots = found
                     // draw them into this tray only if this very plate is still open and has not got them yet
-                    if (changed && viewMode == 1 && hs.isAttachedToWindow) {
+                    if (changed && viewMode == 1 && !arrangeMode && hs.isAttachedToWindow) {
                         val now = clips.filter { it.kind == 1 }.map { it.data }.toSet()
                         // CHANGE [14 Dec 2026]: first take away the live pictures drawn earlier, otherwise old ones stayed and the new
                         // ones were added after them (OLD: only fillLive, so expired screenshots were never removed).
@@ -2593,6 +2939,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                         fillLive(freshLive(found.filter { !now.contains(paths[it] ?: "") }))
                         hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
                         hs.post { loadVisibleThumbs(hs, row) }
+                        // the tray grew or shrank above the pinned part: keep the pinned part where Form mode put it
+                        if (follow) col.post { pinMark?.let { sv.scrollTo(0, it.top) } }
                     }
                 }
             }.start()
@@ -2635,8 +2983,44 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         cols.addView(colA, ll(0, -2, 1f))
         cols.addView(colB, ll(0, -2, 1f))
         col.addView(cols, ll(-1, -2))
+
+        // ---- the pinned part [R27]: a thin line, the pinned pictures in a strip, the pinned texts two to a row in their arranged order
+        if (pinImgs.isNotEmpty() || pinTexts.isNotEmpty()) {
+            val m = View(this)
+            m.setBackgroundColor((pal.text and 0x00FFFFFF) or 0x44000000)
+            val ml = ll(-1, maxOf(1, dp(1)))
+            ml.setMargins(dp(10), dp(6), dp(10), dp(6))
+            col.addView(m, ml)
+            pinMark = m
+            if (pinImgs.isNotEmpty()) {
+                val hp = HorizontalScrollView(this)
+                hp.isHorizontalScrollBarEnabled = false
+                val rp = LinearLayout(this)
+                rp.orientation = LinearLayout.HORIZONTAL
+                hp.addView(rp)
+                pinImgs.forEach { rp.addView(thumbCell(it, it.data), mgn(ll(dp(84), dp(84)), 2)) }
+                hp.setOnScrollChangeListener { _, _, _, _, _ -> loadVisibleThumbs(hp, rp) }
+                hp.post { loadVisibleThumbs(hp, rp) }
+                col.addView(hp, ll(-1, -2))
+            }
+            var i = 0
+            while (i < pinTexts.size) {
+                val r = LinearLayout(this)
+                r.orientation = LinearLayout.HORIZONTAL
+                r.setPadding(dp(3), 0, dp(3), 0)
+                r.addView(card(pinTexts[i]), mgn(ll(0, -2, 1f), 3))
+                if (i + 1 < pinTexts.size) r.addView(card(pinTexts[i + 1]), mgn(ll(0, -2, 1f), 3))
+                else r.addView(View(this), mgn(ll(0, -2, 1f), 3))
+                col.addView(r, ll(-1, -2))
+                i += 2
+            }
+        }
         sv.setOnScrollChangeListener { _, _, y, _, _ -> clipScrollY = y }
-        sv.post { sv.scrollTo(0, clipScrollY) }
+        sv.setOnTouchListener { _, _ -> follow = false; false }   // the owner scrolls: stop following
+        sv.post {
+            val pm = pinMark
+            if (follow && pm != null) sv.scrollTo(0, pm.top) else sv.scrollTo(0, clipScrollY)
+        }
         val gate = GateLayout(this)
         gate.onDown = { x, y -> gateTouch(x, y) }
         gate.addView(sv, FrameLayout.LayoutParams(-1, -1))
@@ -2785,8 +3169,11 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (suggestOk && buf.isEmpty()) {
             val b = ic.getTextBeforeCursor(2, 0)?.toString()
             if (b != null && b.length == 2 && b[1] == ' ' && (isWordChar(b[0]) || b[0] in ")]}\"'”’")) {
+                // CHANGE [18 Dec 2026, owner request, R32] in Avro and Bijoy a double space gives the Bangla full stop "। " (it was ". " in
+                //  every mode). English keeps ". ". WHY: the owner types Bangla sentences and "।" is their full stop. WHEN: the second
+                //  Space press right after a word in a normal text field. (OLD: ic.commitText(". ", 1))
                 ic.deleteSurroundingText(1, 0)
-                ic.commitText(". ", 1)
+                ic.commitText(if (mode == Layouts.EN) ". " else "\u0964 ", 1)
                 afterType(true)
                 return
             }
@@ -2899,6 +3286,13 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         refreshSugg()
     }
 
+    /** NEW [18 Dec 2026, owner request, R26] a fast tick of the Space selection slide: [words] whole words at once (the finger is past the Space key). */
+    override fun onCursorWords(dir: Int, words: Int) {
+        flushAvro()
+        spaceDragWords(dir, words)
+        refreshSugg()
+    }
+
     override fun onCursorEnd() { dragAnchor = -1 }
 
     override fun onSwipe(seq: String) {
@@ -2939,7 +3333,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         // NEW [16 Dec 2026, R22] the emoji hint is worked out together with the suggestions (same 60 ms delay, same off-switches), and the bar
         // is rebuilt when EITHER of them changed.
         val hint = if (suggestOk && page == 0 && prefs.emojiSuggest) emojiHintsNow() else emptyList()
-        if (n != sugg || hint != emojiHint) { sugg = n; emojiHint = hint; refreshBar() }
+        // NEW [18 Dec 2026, R30] the clipboard hint is worked out here too, and the bar is rebuilt when it changed
+        val ch = clipHintNow()
+        if (n != sugg || hint != emojiHint || ch !== clipHint) { sugg = n; emojiHint = hint; clipHint = ch; refreshBar() }
     }
 
     /**

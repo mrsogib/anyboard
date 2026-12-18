@@ -90,7 +90,10 @@ object Layouts {
     )
 
     private val AVRO_ALT = mapOf(
-        'n' to "ং \u0981 ঃ", 't' to "\u09CE", 'r' to "ঋ ৃ \u09DC \u09DD", 'y' to "\u09DF"
+        'n' to "ং \u0981 ঃ", 't' to "\u09CE", 'r' to "ঋ ৃ \u09DC \u09DD", 'y' to "\u09DF",
+        // NEW [18 Dec 2026, owner request, R31] long-press w in Avro: ঃ  :  ।  (in that order; the typed colon is a plain colon,
+        // only the letters of a word are converted). The plain ":" that SYM already puts behind w is not repeated (see latAlt).
+        'w' to "ঃ : ।"
     )
 
     // OWNER REQUIREMENT [R2] + [R15] (README, "Protected requirements"): long-press of the digit keys 1..9, 0 (fractions, powers,
@@ -139,7 +142,9 @@ object Layouts {
 
     private fun latAlt(c: Char, mode: Int, numRow: Boolean, i: Int): String {
         val d = if (!numRow && i >= 0) "${(i + 1) % 10} " else ""
-        val h = (SYM[c] ?: "") + " "
+        // CHANGE [18 Dec 2026, R31] in Avro the w key shows ঃ : । (AVRO_ALT) and the ":" of SYM is part of that list, so it is not added twice.
+        // OLD: val h = (SYM[c] ?: "") + " "   (w showed : only)
+        val h = if (mode == AVRO && c == 'w') "" else (SYM[c] ?: "") + " "
         val l = if (mode == EN) (LAT[c] ?: "") else (AVRO_ALT[c] ?: "")
         return (d + h + l).trim()
     }
