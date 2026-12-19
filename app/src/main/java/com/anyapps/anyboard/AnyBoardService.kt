@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Outline
@@ -1015,7 +1016,21 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val f = LinearLayout(this)
         f.orientation = LinearLayout.VERTICAL
         f.gravity = Gravity.CENTER
-        f.addView(IconView(this, Icons.LIST, c, 0, 0.38f), ll(-1, 0, 1f))
+        // CHANGE [19 Dec 2026, owner request] WHAT: a small switch (pill track, round knob: knob right = on, left = off) instead of the list icon, 28 x 16 dp so it is
+        //  no taller than the other toolbar icons; the word "Form" stays under it. Track: green = on, accent colour = off. (OLD: Icons.LIST at 0.38 scale, too tall.)
+        val sw = object : View(this) {
+            private val pt = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(cv: Canvas) {
+                val w = width.toFloat()
+                val h = height.toFloat()
+                pt.style = Paint.Style.FILL
+                pt.color = c
+                cv.drawRoundRect(0f, 0f, w, h, h / 2f, h / 2f, pt)
+                pt.color = Color.WHITE
+                cv.drawCircle(if (on) w - h / 2f else h / 2f, h / 2f, h / 2f - dp(2), pt)
+            }
+        }
+        f.addView(sw, ll(dp(28), dp(16)))
         val t = TextView(this)
         t.text = "Form"
         t.textSize = 9f
@@ -2789,12 +2804,6 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             row.gravity = Gravity.CENTER_VERTICAL
             row.background = rr(pal.key, 10f)
             row.tag = c
-            val grip = TextView(this)
-            grip.text = "\u2261"
-            grip.textSize = 22f
-            grip.setTextColor(pal.text)
-            grip.gravity = Gravity.CENTER
-            row.addView(grip, ll(dp(34), -1))
             if (c.kind == 1) {
                 val iv = ImageView(this)
                 iv.scaleType = ImageView.ScaleType.CENTER_CROP
@@ -2809,16 +2818,26 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             t.ellipsize = TextUtils.TruncateAt.END
             t.setPadding(dp(4), 0, dp(8), 0)
             row.addView(t, ll(0, -2, 1f))
-            attachDrag(row, list, sv)
+            // CHANGE [19 Dec 2026, owner request] WHAT: the drag handle is the "\u2261" bar at the END of the row (wider, 52 dp); only touching it drags. The rest of
+            //  the row scrolls the list as usual. WHY: the whole row was the handle, so scrolling the list with a finger on a row moved the item instead.
+            //  (OLD: the whole row had the touch listener, the bar was at the start and only decoration.)
+            val grip = TextView(this)
+            grip.text = "\u2261"
+            grip.textSize = 24f
+            grip.setTextColor(pal.text)
+            grip.gravity = Gravity.CENTER
+            row.addView(grip, ll(dp(52), -1))
+            attachDrag(grip, row, list, sv)
             list.addView(row, mgn(ll(-1, dp(44)), 2))
         }
         return sv
     }
 
-    private fun attachDrag(row: View, list: LinearLayout, sv: ScrollView) {
+    private fun attachDrag(handle: View, row: View, list: LinearLayout, sv: ScrollView) {
         var downY = 0f
         var downScroll = 0
-        row.setOnTouchListener { v, e ->
+        handle.setOnTouchListener { _, e ->
+            val v = row   // the handle is touched, the whole row moves
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downY = e.rawY; downScroll = sv.scrollY
@@ -3003,17 +3022,25 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                 hp.post { loadVisibleThumbs(hp, rp) }
                 col.addView(hp, ll(-1, -2))
             }
-            var i = 0
-            while (i < pinTexts.size) {
-                val r = LinearLayout(this)
-                r.orientation = LinearLayout.HORIZONTAL
-                r.setPadding(dp(3), 0, dp(3), 0)
-                r.addView(card(pinTexts[i]), mgn(ll(0, -2, 1f), 3))
-                if (i + 1 < pinTexts.size) r.addView(card(pinTexts[i + 1]), mgn(ll(0, -2, 1f), 3))
-                else r.addView(View(this), mgn(ll(0, -2, 1f), 3))
-                col.addView(r, ll(-1, -2))
-                i += 2
+            // CHANGE [19 Dec 2026, owner request] WHAT: the pinned texts use the same space-wise two-column placement as the normal copied texts (each card under the
+            //  shorter column, cards fill their column [R12]). WHY: row by row left a gap under every short card. (OLD: two cards per row, row by row.)
+            val pA = LinearLayout(this)
+            val pB = LinearLayout(this)
+            pA.orientation = LinearLayout.VERTICAL
+            pB.orientation = LinearLayout.VERTICAL
+            var pHA = 0
+            var pHB = 0
+            for (t in pinTexts) {
+                val h = estCardH(t, colW)
+                if (pHA <= pHB) { pA.addView(card(t), mgn(ll(-1, -2), 3)); pHA += h + dp(6) }
+                else { pB.addView(card(t), mgn(ll(-1, -2), 3)); pHB += h + dp(6) }
             }
+            val pCols = LinearLayout(this)
+            pCols.orientation = LinearLayout.HORIZONTAL
+            pCols.setPadding(dp(3), 0, dp(3), dp(3))
+            pCols.addView(pA, ll(0, -2, 1f))
+            pCols.addView(pB, ll(0, -2, 1f))
+            col.addView(pCols, ll(-1, -2))
         }
         sv.setOnScrollChangeListener { _, _, y, _, _ -> clipScrollY = y }
         sv.setOnTouchListener { _, _ -> follow = false; false }   // the owner scrolls: stop following

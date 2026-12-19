@@ -31,7 +31,7 @@ object KeyMap {
     val avroJoint = listOf(
         KmRow("ক্ষ", "রক্ষা", "rokSha   (k + Sh)"),
         KmRow("ক্স", "বক্স", "box   (x = ক্স)"),
-        KmRow("জ্ঞ", "বিজ্ঞান", "bijNGan   (j + NG)"),
+        KmRow("জ্ঞ", "বিজ্ঞান", "biggan or bijNGan   (gg = জ্ঞ,  or j + NG)"),
         KmRow("ঞ্চ  ঞ্জ", "পঞ্চ  অঞ্জন", "poNGco   oNGjon"),
         KmRow("ঙ্ক  ঙ্গ", "অঙ্ক  সঙ্গ", "oNgko   soNggo"),
         KmRow("ক্ত", "শক্ত", "shokto"),

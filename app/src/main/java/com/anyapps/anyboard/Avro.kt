@@ -7,7 +7,7 @@ package com.anyapps.anyboard
  *   vowels   o = অ (inherent)   a / A = আ   i = ই   I / ii / ee = ঈ   u = উ   U / uu = ঊ   rri = ঋ   e / E = এ   OI = ঐ   O / oo = ও   OU / W = ঔ
  *   w        = ও on its own, but AFTER A CONSONANT it is the ব-ফলা (্ব):  bishwas = বিশ্বাস, swadhin = স্বাধীন
  *   y        = য় on its own, but AFTER A CONSONANT it is the য-ফলা (্য):  byakoron = ব্যাকরণ
- *   q = ক, qh = খ        k = ক   kh / Kh / KH / kH = খ        g / G = গ   gh = ঘ   Ng = ঙ   ng = ং
+ *   gg = জ্ঞ (19 Dec 2026)   q = ক, qh = খ        k = ক   kh / Kh / KH / kH = খ        g / G = গ   gh = ঘ   Ng = ঙ   ng = ং
  *   j / J = জ   jh = ঝ   NG = ঞ        s = স   S / sh = শ   Sh / SH = ষ        t = ত   th = থ   T = ট   Th = ঠ   TH / t_ / Tt = ৎ
  *   others as before: Y / z = য, R = ড়, Rh = ঢ়, C = ঁ, : = ঃ, x = ক্স (_i #i _u #u = forced vowel).
  * OLD (before 18 Dec 2026): w = ঔ / ৌ, q = ঋ, E = ঐ, S = ষ, G = ঙ, J = ঞ, y = য় everywhere, TH = ট্হ, "Kh" = ক্হ.
@@ -33,6 +33,7 @@ object Avro {
 
     private val C = mapOf(
         "kh" to "খ", "Kh" to "খ", "KH" to "খ", "kH" to "খ",   // [R31] every capital variant of kh is খ (OLD: only "kh")
+        "gg" to "জ${H}ঞ",                                      // [19 Dec 2026, owner] gg = জ্ঞ (biggan = বিজ্ঞান), not গ্গ
         "qh" to "খ",                                            // [R31] qh = খ too
         "gh" to "ঘ", "Ng" to "ঙ", "NG" to "ঞ", "ch" to "ছ", "jh" to "ঝ", "Th" to "ঠ", "Dh" to "ঢ",
         "th" to "থ", "dh" to "ধ", "ph" to "ফ", "bh" to "ভ", "sh" to "শ", "Rh" to "\u09DD",
