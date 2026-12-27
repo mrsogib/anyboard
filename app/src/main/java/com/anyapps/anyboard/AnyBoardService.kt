@@ -398,7 +398,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             prefs.floating, prefs.oneHand, isAmoled(), prefs.i("contrast", DEF_CONTRAST), prefs.i("gapi", DEF_KEY_GAP), prefs.height, numRowOn(),
             dm.widthPixels, dm.heightPixels,
             prefs.preview, prefs.vibrate, prefs.vibStrength, prefs.sound, prefs.soundStrength, night, prefs.s("tb_order", ""),
-            prefs.barDp, prefs.followSystem, prefs.appTheme,
+            prefs.barDp, prefs.bottomRow, prefs.followSystem, prefs.appTheme,
             OPTS.joinToString("") { (if (prefs.opt("tb", it.first)) "1" else "0") + (if (prefs.opt("mn", it.first)) "1" else "0") }
         ).joinToString("|")
     }
@@ -434,8 +434,18 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
      * keyboard and the grip row of the floating one keep exactly [barH]. Both still follow the Settings slider and the
      * keyboard size, so they always keep this 1.1 : 1 ratio.
      */
-    private val TOOLBAR_RATIO = 1.1f
-    private fun toolHFor(floatWidth: Int): Int = (barHFor(floatWidth) * TOOLBAR_RATIO).toInt()
+    // CHANGE [27 Dec 2026, owner request] WHAT: the toolbar / suggestion row is 1.15 x the height of ONE KEY ROW (the owner asked for "the same or 10 - 20 % more");
+    //  it follows the keyboard height setting and the floating size with the keys. WHY: it was 1.1 x the Bar height slider, which is not related to the key rows, so
+    //  it could be much taller or shorter than them. The Bar height slider now sets the bottom row and the floating grip row only.
+    //  (OLD: TOOLBAR_RATIO = 1.1f and toolHFor = barHFor(floatWidth) * TOOLBAR_RATIO.)
+    private val TOOLBAR_RATIO = 1.15f
+    private fun keyRowH(floatWidth: Int): Float =
+        if (floatWidth > 0) floatKeysH(floatWidth) / rowsCount().toFloat()
+        else dp(50) * prefs.height / 100f * (if (landscape()) 0.8f else 1f)
+    private fun toolHFor(floatWidth: Int): Int = (keyRowH(floatWidth) * TOOLBAR_RATIO).toInt()
+
+    /** NEW [27 Dec 2026] height of the row under the keys of the regular keyboard: the Bar height, or 0 when the owner switched it off in Settings. */
+    private fun bottomRowH(): Int = if (prefs.bottomRow) barH() else 0
     private fun toolH(): Int = toolHFor(if (prefs.floating) floatW() else 0)
 
     /** after the keyboard size changed: the toolbar and the bottom row get the new height */
@@ -444,7 +454,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val lp = b.layoutParams
         lp.height = toolH()
         b.layoutParams = lp
-        kv?.bottomPad = if (prefs.floating) 0 else barH()
+        kv?.bottomPad = if (prefs.floating) 0 else bottomRowH()   // CHANGE [27 Dec 2026] (OLD: barH())
         kv?.requestLayout()
         refreshBar()
     }
@@ -460,8 +470,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
 
     // never wider than the normal (portrait) keyboard, never narrower than 2/3 of it
     private fun floatMaxW(): Int {
-        val room = dm.heightPixels - (barBase() * (1f + TOOLBAR_RATIO)).toInt() - dp(8)   // what is left for the keys: toolbar + grip row are taken off
-        return minOf(shortSide(), (room / floatRatio()).toInt())
+        // CHANGE [27 Dec 2026] the toolbar is 1.15 x a key row now, so it grows with the keys: keys + toolbar = keys x (1 + 1.15 / rows); the grip row is taken off first.
+        //  (OLD: room = height - barBase x (1 + 1.1) - 8 dp;  width = room / ratio.)
+        val room = dm.heightPixels - barBase() - dp(8)
+        return minOf(shortSide(), (room / (floatRatio() * (1f + TOOLBAR_RATIO / rowsCount()))).toInt())
     }
 
     private fun floatMinW() = minOf(floatMaxW(), (shortSide() * 2f / 3f).toInt())
@@ -477,7 +489,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun bodyHeight(): Int {
         var rowH = dp(50) * prefs.height / 100f
         if (dm.heightPixels < dm.widthPixels) rowH *= 0.8f
-        return (rowsCount() * rowH).toInt() + barH()   // keys + the bottom row
+        return (rowsCount() * rowH).toInt() + bottomRowH()   // keys + the bottom row (CHANGE [27 Dec 2026]: 0 when the owner switched it off; OLD: + barH())
     }
 
     private fun build(): View {
@@ -486,7 +498,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         val sw = dm.widthPixels
         val floating = prefs.floating
         val one = if (floating) 0 else prefs.oneHand
-        val barPx = barH()   // the row under the keys (bottom row / grip row); the toolbar above is 1.1 x this, see [toolH]
+        val barPx = if (floating) barH() else bottomRowH()   // the row under the keys (bottom row / grip row); the toolbar above is 1.15 x a key row, see [toolH]
         val k = KeyboardView(this)
         k.listener = this
         k.pal = pal

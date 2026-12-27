@@ -93,6 +93,11 @@ class Prefs(ctx: Context) {
      * plate only). ON = every time the keyboard opens it shows the clipboard plate scrolled to the pinned items; OFF (default) = it opens on the keys.
      */
     val formMode get() = b("form_mode", false)
+    /**
+     * NEW [27 Dec 2026, owner request] the empty row under the keys (the "bottom row", Settings > Bar height). ON (default) = as before; OFF = the keys run
+     * down to the bottom of the keyboard and the row is gone. The floating keyboard's grip row is not affected.
+     */
+    val bottomRow get() = b("bottom_row", true)
     val showAvro get() = b("show_avro", true)
     val showBijoy get() = b("show_bijoy", true)
 }
