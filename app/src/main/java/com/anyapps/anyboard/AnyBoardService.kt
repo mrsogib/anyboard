@@ -442,7 +442,12 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private fun keyRowH(floatWidth: Int): Float =
         if (floatWidth > 0) floatKeysH(floatWidth) / rowsCount().toFloat()
         else dp(50) * prefs.height / 100f * (if (landscape()) 0.8f else 1f)
-    private fun toolHFor(floatWidth: Int): Int = (keyRowH(floatWidth) * TOOLBAR_RATIO).toInt()
+    // CHANGE [27 Dec 2026, owner: "it looks 1.5 times high"] WHAT: the ratio is taken against the VISIBLE key (the row minus the gap above and below each key), not the
+    //  whole row slot. WHY: a key is drawn 2 x inset smaller than its row slot, so 1.15 x the slot looked about 1.3 - 1.5 x a key. (OLD: keyRowH(floatWidth) * TOOLBAR_RATIO.)
+    private fun toolHFor(floatWidth: Int): Int {
+        val gap = 2f * dp(1) * floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", DEF_KEY_GAP).coerceIn(0, 2)]
+        return ((keyRowH(floatWidth) - gap).coerceAtLeast(dp(20).toFloat()) * TOOLBAR_RATIO).toInt()
+    }
 
     /** NEW [27 Dec 2026] height of the row under the keys of the regular keyboard: the Bar height, or 0 when the owner switched it off in Settings. */
     private fun bottomRowH(): Int = if (prefs.bottomRow) barH() else 0
