@@ -98,6 +98,8 @@ class Prefs(ctx: Context) {
      * down to the bottom of the keyboard and the row is gone. The floating keyboard's grip row is not affected.
      */
     val bottomRow get() = b("bottom_row", true)
+    /** NEW [27 Dec 2026, owner request] toolbar / suggestion row height as a percentage of the visible key height: 50 - 150, default 100. */
+    val toolPct get() = i("tool_pct", 100).coerceIn(50, 150)
     val showAvro get() = b("show_avro", true)
     val showBijoy get() = b("show_bijoy", true)
 }

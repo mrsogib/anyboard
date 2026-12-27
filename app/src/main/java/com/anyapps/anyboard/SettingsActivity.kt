@@ -231,6 +231,8 @@ class SettingsActivity : Activity() {
         slider("Keyboard height", "height", 70, 130, DEF_HEIGHT_PERCENT, { "$it %  (a key row ≈ ${dp(50) * it / 100} px)" })
         // CHANGE [27 Dec 2026, owner request] the switch below hides the row under the keys; the toolbar height no longer comes from this slider (it is 1.15 x a key row).
         sw("Row under the keys", "bottom_row", true)
+        // NEW [27 Dec 2026, owner request] toolbar / suggestion row height as a share of the visible key height (100 % = as high as a key).
+        slider("Toolbar height", "tool_pct", 50, 150, 100, { "$it %  of a key row" })
         slider("Bar height", "bar", 20, 48, DEF_BAR_DP, { "$it dp  (≈ ${dp(it)} px)" })
         note("Height of the row under the keys (its upper half still works as Space, Enter and ?123) and of the grip row of the floating keyboard. The toolbar above the keys is always 1.15 x a key row. Switch the row under the keys off to let the keys reach the bottom.")
         note("The floating keyboard always keeps the proportions of the regular one: drag a corner to make it bigger or smaller.")

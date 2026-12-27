@@ -398,7 +398,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             prefs.floating, prefs.oneHand, isAmoled(), prefs.i("contrast", DEF_CONTRAST), prefs.i("gapi", DEF_KEY_GAP), prefs.height, numRowOn(),
             dm.widthPixels, dm.heightPixels,
             prefs.preview, prefs.vibrate, prefs.vibStrength, prefs.sound, prefs.soundStrength, night, prefs.s("tb_order", ""),
-            prefs.barDp, prefs.bottomRow, prefs.followSystem, prefs.appTheme,
+            prefs.barDp, prefs.bottomRow, prefs.toolPct, prefs.followSystem, prefs.appTheme,
             OPTS.joinToString("") { (if (prefs.opt("tb", it.first)) "1" else "0") + (if (prefs.opt("mn", it.first)) "1" else "0") }
         ).joinToString("|")
     }
@@ -438,7 +438,8 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     //  it follows the keyboard height setting and the floating size with the keys. WHY: it was 1.1 x the Bar height slider, which is not related to the key rows, so
     //  it could be much taller or shorter than them. The Bar height slider now sets the bottom row and the floating grip row only.
     //  (OLD: TOOLBAR_RATIO = 1.1f and toolHFor = barHFor(floatWidth) * TOOLBAR_RATIO.)
-    private val TOOLBAR_RATIO = 1.15f
+    // CHANGE [27 Dec 2026, owner request] the ratio is the owner's slider (Settings > Toolbar height, 50 - 150 %, default 100 %). (OLD: fixed 1.15f.)
+    private val TOOLBAR_RATIO get() = prefs.toolPct / 100f
     private fun keyRowH(floatWidth: Int): Float =
         if (floatWidth > 0) floatKeysH(floatWidth) / rowsCount().toFloat()
         else dp(50) * prefs.height / 100f * (if (landscape()) 0.8f else 1f)
@@ -446,7 +447,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     //  whole row slot. WHY: a key is drawn 2 x inset smaller than its row slot, so 1.15 x the slot looked about 1.3 - 1.5 x a key. (OLD: keyRowH(floatWidth) * TOOLBAR_RATIO.)
     private fun toolHFor(floatWidth: Int): Int {
         val gap = 2f * dp(1) * floatArrayOf(2.4f, 3.2f, 4.4f)[prefs.i("gapi", DEF_KEY_GAP).coerceIn(0, 2)]
-        return ((keyRowH(floatWidth) - gap).coerceAtLeast(dp(20).toFloat()) * TOOLBAR_RATIO).toInt()
+        return ((keyRowH(floatWidth) - gap).coerceAtLeast(dp(20).toFloat()) * TOOLBAR_RATIO).toInt().coerceAtLeast(dp(24))
     }
 
     /** NEW [27 Dec 2026] height of the row under the keys of the regular keyboard: the Bar height, or 0 when the owner switched it off in Settings. */

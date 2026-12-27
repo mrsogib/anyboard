@@ -172,6 +172,7 @@ Checks: Android Lint runs in the workflow (`AnyBoard-lint-report`); the code was
 
 ## History
 
+- **27 Dec 2026 (owner: still too high):** Settings > "Toolbar height" slider, 50 - 150 % of the visible key height, default 100 % (`Prefs.toolPct`, `TOOLBAR_RATIO`, `toolHFor`; minimum 24 dp). Replaces the fixed 1.15.
 - **27 Dec 2026 (owner: toolbar looked 1.5 x too high):** the toolbar is 1.15 x the VISIBLE key height (row slot minus the gap above and below the key), `toolHFor`. Change `TOOLBAR_RATIO` (1.1 - 1.2) to adjust.
 - **27 Dec 2026 (owner request):** (1) Settings > "Row under the keys" switch (`Prefs.bottomRow`, default on): off removes the empty row under the keys (`bottomRowH()`, `bodyHeight`, `bottomPad`); the floating grip row stays. (2) The toolbar / suggestion row is now 1.15 x the height of one key row (`keyRowH`, `toolHFor`; it was 1.1 x the Bar height slider); the Bar height slider sets only the bottom row and the floating grip row. Floating max width accounts for the taller toolbar. Not compiled here: build on GitHub and report errors.
 - **19 Dec 2026 (owner corrections):** (1) Arrange: only the \u2261 handle at the END of a row drags; the rest of the row scrolls. (2) Pinned texts use the same space-wise two-column placement as normal copied texts. (3) Avro `gg` = জ্ঞ. (4) The Form button is a small on / off switch (28 x 16 dp, green on / accent off) with "Form" under it, as tall as the other toolbar icons. (5) The plate-end padding (R33) is for ONE-HANDED mode, floating is unchanged.
