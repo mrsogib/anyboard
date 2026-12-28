@@ -29,6 +29,7 @@ import android.util.Log
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.database.ContentObserver
 import android.provider.MediaStore
 import android.text.InputType
 import android.text.TextUtils
@@ -133,6 +134,10 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
     private var liveShots: List<String> = emptyList()   // the latest screenshots (uri strings), looked up in the background
     private var liveShotsAt = 0L
     private var liveBusy = false
+    // NEW [28 Dec 2026, owner: the new screenshot never reached the plate] trayRebuild redraws the picture tray of the plate that is ON SCREEN NOW; trayDrawn is the list that
+    // plate shows. The gallery look-up reports to these two, not to the plate that happened to start it (that one may be gone: see clipView).
+    private var trayRebuild: (() -> Unit)? = null
+    private var trayDrawn: List<String> = emptyList()
     private val shotPaths = HashMap<String, String>()   // screenshot uri -> file path (to spot the ones already pinned)
     private val backupRun = Runnable { autoBackup() }
     private var menu: PopupWindow? = null
@@ -188,6 +193,30 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         }
         clipListener = l
         cm.addPrimaryClipChangedListener(l)
+        // NEW [28 Dec 2026, owner: "I took a screenshot and it did not appear"] watch the gallery, see picObserver below
+        try {
+            val o = object : ContentObserver(rh) {
+                override fun onChange(selfChange: Boolean) {
+                    liveShotsAt = 0L                       // the next look-up must not wait for the 10 second pause
+                    rh.removeCallbacks(picRefresh)
+                    rh.postDelayed(picRefresh, 800L)       // the file is still being written at the first notice: look at 0.8 s ...
+                    rh.postDelayed(picRefresh, 2500L)      // ... and again at 2.5 s
+                }
+            }
+            contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, o)
+            picObserver = o
+        } catch (e: Exception) { Log.w("AnyBoard", "gallery observer failed", e) }
+    }
+
+    /**
+     * NEW [28 Dec 2026, owner request] WHAT: while the clipboard plate is open, a new picture in the gallery (a screenshot, a photo) is added to the picture tray by
+     * itself, newest first. HOW: a ContentObserver on the gallery (registered in onCreate, removed in onDestroy) clears the 10 second pause of the look-up and, if the plate
+     * is open (and not marking or arranging), draws it again; the draw looks the gallery up and rebuilds the tray. WHY: the gallery was only looked up when the plate was
+     * DRAWN, at most every 10 seconds, so a screenshot taken with the plate open (or less than 10 seconds before opening it) never appeared. (OLD: no observer.)
+     */
+    private var picObserver: ContentObserver? = null
+    private val picRefresh = Runnable {
+        if (viewMode == 1 && !arrangeMode && !clipSelMode && kv != null && hasMediaPerm()) { liveShotsAt = 0L; renderBody() }
     }
 
     // kept so it can be removed: an old listener must never keep writing with a stale clip list
@@ -197,6 +226,9 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         super.onDestroy()
         try { clipListener?.let { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(it) } } catch (e: Exception) { Log.w("AnyBoard", "onDestroy failed", e) }
         clipListener = null
+        try { picObserver?.let { contentResolver.unregisterContentObserver(it) } } catch (e: Exception) { Log.w("AnyBoard", "observer removal failed", e) }
+        picObserver = null
+        rh.removeCallbacks(picRefresh)
         dict.flush()
         if (instance === this) instance = null
     }
@@ -2813,6 +2845,7 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         //  WHY: the kept pictures were drawn first and the live ones after them, and cut to 10 minus the kept ones, so with a few kept pictures a new screenshot was at the far end, or
         //  (with 10 kept pictures) not shown at all. (OLD: kept pictures, then live pictures, live = take(SHOT_MAX - kept).)
         fun rebuildTray(live: List<String>) {
+            trayDrawn = live
             row.removeAllViews()
             val items = ArrayList<Pair<Long, Any>>()
             pinnedImgs.forEach { items.add(Pair(it.ts, it)) }
@@ -2824,6 +2857,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
             }
         }
         rebuildTray(liveShots)
+        trayRebuild = {
+            if (viewMode == 1 && !arrangeMode && hs.isAttachedToWindow) {
+                val now = clips.filter { it.kind == 1 }.map { it.data }.toSet()
+                rebuildTray(liveShots.filter { !now.contains(shotPaths[it] ?: "") })   // a picture that is already kept as a clip is not shown twice
+                hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
+                hs.post { loadVisibleThumbs(hs, row) }
+                // the tray grew or shrank above the pinned part: keep the pinned part where Form mode put it
+                if (follow) col.post { pinMark?.let { sv.scrollTo(0, it.top) } }
+            }
+        }
         hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
         col.addView(hs, ll(-1, -2))
         hs.setOnScrollChangeListener { _, _, _, _, _ -> loadVisibleThumbs(hs, row) }
@@ -2831,7 +2874,16 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
         if (hasMediaPerm() && !clipSelMode && !liveBusy && SystemClock.uptimeMillis() - liveShotsAt > 10000L) {   // CHANGE [17 Dec 2026, owner]: the picture list is looked up again at most every 10 seconds (OLD: 15 s; 2 s was tried and was too often)
             liveBusy = true
             Thread {
-                val found = try { recentShots((shotLife() / 60000L).toInt(), SHOT_MAX, false) } catch (t: Throwable) { emptyList() }   // [R13] [R18] every folder, at most 10, the time of Settings (OLD: screenshots only, 60 min, 5)
+                // CHANGE [28 Dec 2026, owner: "the suggestion bar offered the new screenshot, the plate did not show it"] WHAT: the tray's list is the folder-rule lookup
+                //  (Settings > Pictures in the clipboard) PLUS the screenshots of the same 6 hours that the little chip above the keys uses (it ignores the "show only" list),
+                //  joined, without doubles, newest first, at most SHOT_MAX. WHY: the tray applied the owner's folder rule (e.g. "show only DCIM/Camera") to screenshots too, while
+                //  the chip did not, so the bar offered a screenshot the plate refused to show. What the bar offers is now always also in the plate.
+                //  (OLD: only recentShots(minutes, SHOT_MAX, false).)
+                val found = try {
+                    val mins = (shotLife() / 60000L).toInt()
+                    (recentShots(mins, SHOT_MAX, false) + recentShots(mins, SHOT_MAX, true)).distinct()
+                        .sortedByDescending { u -> synchronized(shotTimes) { shotTimes[u] } ?: 0L }.take(SHOT_MAX)
+                } catch (t: Throwable) { emptyList() }
                 // the file path of each picture, to hide a screenshot that is already pinned
                 val paths = HashMap<String, String>()
                 found.forEach { u -> pathOf(u)?.let { paths[u] = it } }
@@ -2839,19 +2891,14 @@ class AnyBoardService : InputMethodService(), KeyboardView.Listener {
                     liveBusy = false
                     liveShotsAt = SystemClock.uptimeMillis()
                     shotPaths.putAll(paths)
-                    val changed = found != liveShots
+                    // CHANGE [28 Dec 2026, owner: "can't you see through logic"] WHAT: the result is drawn into the plate that is on screen NOW (trayRebuild), and only when
+                    //  it differs from what that plate shows (trayDrawn). WHY: it used to be drawn only into the very plate view that STARTED the look-up, and only if that view
+                    //  was still attached. The plate is easily drawn again while the look-up runs (opening it, a copy, a clipboard sync ...); the new plate then used the old
+                    //  cached list, started no look-up of its own (one was running, then a 10 second pause), and the answer was thrown away because the old view was gone.
+                    //  So a new screenshot stayed out of the plate although the suggestion bar (its own look-up) had it. (OLD: changed = found != liveShots; drew into `hs` only if
+                    //  hs.isAttachedToWindow.)
                     liveShots = found
-                    // draw them into this tray only if this very plate is still open and has not got them yet
-                    if (changed && viewMode == 1 && !arrangeMode && hs.isAttachedToWindow) {
-                        val now = clips.filter { it.kind == 1 }.map { it.data }.toSet()
-                        // CHANGE [14 Dec 2026]: first take away the live pictures drawn earlier, otherwise old ones stayed and the new
-                        // ones were added after them (OLD: only fillLive, so expired screenshots were never removed).
-                        rebuildTray(found.filter { !now.contains(paths[it] ?: "") })   // CHANGE [28 Dec 2026] (OLD: removeViews of the live part, then fillLive)
-                        hs.visibility = if (row.childCount == 0) View.GONE else View.VISIBLE
-                        hs.post { loadVisibleThumbs(hs, row) }
-                        // the tray grew or shrank above the pinned part: keep the pinned part where Form mode put it
-                        if (follow) col.post { pinMark?.let { sv.scrollTo(0, it.top) } }
-                    }
+                    if (found != trayDrawn && viewMode == 1 && !arrangeMode) trayRebuild?.invoke()
                 }
             }.start()
         }
